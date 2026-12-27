@@ -40,7 +40,7 @@ The Windows installer is unsigned, so Windows may display a reputation warning. 
 
 ## 🖥️ What you can do
 
-![Nucelvo Overview in dark mode showing live CPU, memory, and GPU readings and a CPU usage chart](docs/images/overview.webp)
+![Nucelvo 1.0.0 Overview in English with live readings, a CPU usage chart, and the hardware summary](docs/images/overview.webp)
 
 - **Identify components.** Open component details from the hardware summary and search or copy fields about your CPU, RAM, motherboard, GPU, drives, and network adapters.
 - **Follow live readings.** Compare two compatible sensors on the same scale. View session statistics and up to 15 minutes of history, or record a longer session directly to CSV.
