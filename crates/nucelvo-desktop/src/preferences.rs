@@ -38,6 +38,8 @@ pub struct Preferences {
     pub language: Language,
     #[serde(default)]
     pub theme: Theme,
+    #[serde(default)]
+    pub reduce_motion: bool,
 }
 
 const SCHEMA_VERSION: u32 = 1;
@@ -48,6 +50,7 @@ impl Default for Preferences {
             schema_version: SCHEMA_VERSION,
             language: Language::default(),
             theme: Theme::default(),
+            reduce_motion: false,
         }
     }
 }
@@ -105,6 +108,7 @@ mod tests {
         .unwrap();
         assert_eq!(read(path), preferences);
         preferences.theme = Theme::Dark;
+        preferences.reduce_motion = true;
         write(path, preferences).unwrap();
         assert_eq!(read(path), preferences);
         preferences.language = Language::English;

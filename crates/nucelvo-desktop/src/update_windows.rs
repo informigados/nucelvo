@@ -290,7 +290,11 @@ pub(super) fn bind(window: &MainWindow) -> Arc<Mutex<Update>> {
     let update = state.clone();
     window.on_install_update(move || {
         let Some(window) = weak.upgrade() else { return };
-        if window.get_update_download_state() != 2 || window.get_export_busy() || !is_installed() {
+        if window.get_update_download_state() != 2
+            || window.get_export_busy()
+            || window.get_recording_in_progress()
+            || !is_installed()
+        {
             return;
         }
         let Some(staged) = update.lock().unwrap().staged.take() else {
@@ -346,17 +350,17 @@ mod tests {
     #[ignore = "uses the public GitHub release and Windows Attachment Manager"]
     fn downloads_and_stages_official_installer() {
         let asset = Asset {
-            name: "nucelvo-0.7.0-windows-x64-setup.exe".into(),
+            name: "nucelvo-0.7.2-windows-x64-setup.exe".into(),
             state: "uploaded".into(),
-            size: 6_885_788,
+            size: 6_929_715,
             digest: Some(
-                "sha256:72fd5a97790bc97e7e98de2cf0311f5ba61ee7c9c4efa475e1f2c4ef6522716f".into(),
+                "sha256:a9830f0acc67c840baaf14f467dbf2aed25b623cfccf3d1a617b4420db27ef3d".into(),
             ),
         };
-        let staged = Installer::from_assets(&Version::new(0, 7, 0), &[asset])
+        let staged = Installer::from_assets(&Version::new(0, 7, 2), &[asset])
             .unwrap()
             .download()
             .unwrap();
-        assert_eq!(staged.path.metadata().unwrap().len(), 6_885_788);
+        assert_eq!(staged.path.metadata().unwrap().len(), 6_929_715);
     }
 }

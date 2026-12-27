@@ -209,9 +209,15 @@ pub fn hardware_details() -> Vec<Field> {
         ],
     );
     let native_caches = super::cache::fields();
+    let native_cores = super::topology::fields();
     fields.retain(|field| {
-        field.category != C::Cpu || !native_caches.iter().any(|cache| cache.key == field.key)
+        field.category != C::Cpu
+            || !native_caches
+                .iter()
+                .chain(&native_cores)
+                .any(|native| native.key == field.key)
     });
+    fields.extend(native_cores);
     fields.extend(native_caches);
     query(
         &mut fields,

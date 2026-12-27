@@ -6,6 +6,74 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 
 msgctxt "MainWindow"
+msgid "Record CSV…"
+msgstr "Gravar CSV…"
+
+msgctxt "MainWindow"
+msgid "Compare with another sensor"
+msgstr "Comparar com outro sensor"
+
+msgctxt "MainWindow"
+msgid "Comparison · {}"
+msgstr "Comparação · {}"
+
+msgctxt "MainWindow"
+msgid "Reduce motion"
+msgstr "Reduzir movimento"
+
+msgctxt "MainWindow"
+msgid "Utilization"
+msgstr "Utilização"
+
+msgctxt "MainWindow"
+msgid "Fans"
+msgstr "Ventoinhas"
+
+msgctxt "MainWindow"
+msgid "Power"
+msgstr "Potência"
+
+msgctxt "MainWindow"
+msgid "Voltages"
+msgstr "Tensões"
+
+msgctxt "MainWindow"
+msgid "Stop recording"
+msgstr "Parar gravação"
+
+msgctxt "MainWindow"
+msgid "Choose where to save the sensor recording."
+msgstr "Escolha onde salvar a gravação de sensores."
+
+msgctxt "MainWindow"
+msgid "CSV recording paused · {}"
+msgstr "Gravação CSV pausada · {}"
+
+msgctxt "MainWindow"
+msgid "Recording sensors · {}"
+msgstr "Gravando sensores · {}"
+
+msgctxt "MainWindow"
+msgid "Finishing sensor recording…"
+msgstr "Finalizando gravação de sensores…"
+
+msgctxt "MainWindow"
+msgid "Sensor recording saved · {}"
+msgstr "Gravação de sensores salva · {}"
+
+msgctxt "MainWindow"
+msgid "Recording stopped because the destination could not keep up · {}"
+msgstr "A gravação parou porque o destino não acompanhou o ritmo da coleta · {}"
+
+msgctxt "MainWindow"
+msgid "Could not start the sensor recording."
+msgstr "Não foi possível iniciar a gravação de sensores."
+
+msgctxt "MainWindow"
+msgid "Could not finish the sensor recording · {}"
+msgstr "Não foi possível finalizar a gravação de sensores · {}"
+
+msgctxt "MainWindow"
 msgid "Overview"
 msgstr "Visão geral"
 
@@ -144,6 +212,34 @@ msgstr "Leituras em tempo real"
 msgctxt "MainWindow"
 msgid "Search inventory"
 msgstr "Buscar no inventário"
+
+msgctxt "MainWindow"
+msgid "Hardware summary"
+msgstr "Resumo do hardware"
+
+msgctxt "MainWindow"
+msgid "Search all hardware"
+msgstr "Buscar em todo o hardware"
+
+msgctxt "MainWindow"
+msgid "Clear search"
+msgstr "Limpar busca"
+
+msgctxt "MainWindow"
+msgid "Live graphics adapter"
+msgstr "Adaptador de vídeo monitorado"
+
+msgctxt "MainWindow"
+msgid "Reset statistics"
+msgstr "Reiniciar estatísticas"
+
+msgctxt "MainWindow"
+msgid "View releases on GitHub"
+msgstr "Ver versões no GitHub"
+
+msgctxt "MainWindow"
+msgid "Finish the sensor recording before installing the update."
+msgstr "Finalize a gravação de sensores antes de instalar a atualização."
 
 msgctxt "MainWindow"
 msgid "Collecting inventory…"

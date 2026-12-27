@@ -15,6 +15,7 @@ const HTML_STYLE: &str = r#"
     tbody tr:hover { background: #087d681a; }
 "#;
 use std::{
+    collections::BTreeMap,
     io::{self, Write},
     path::Path,
     time::{Duration, Instant},
@@ -335,32 +336,73 @@ impl Report {
                 ])?;
             }
         } else {
-            writer.write_record([
-                "sampled_at",
-                "sensor",
-                "name",
-                "value",
-                "unit",
-                "state",
-                "source",
-            ])?;
+            sensor_csv_header(&mut writer)?;
             for row in &self.samples {
-                let sample = &row.sample;
-                writer.write_record([
-                    timestamp(sample.at),
-                    row.sensor.to_string(),
-                    spreadsheet(&sample.name),
-                    sample
-                        .value
-                        .map(|value| value.to_string())
-                        .unwrap_or_default(),
-                    sample.unit.into(),
-                    code(sample.state),
-                    spreadsheet(sample.source),
-                ])?;
+                sensor_csv_row(&mut writer, row.sensor, &row.sample)?;
             }
         }
         writer.flush()
+    }
+}
+
+fn sensor_csv_header(writer: &mut csv::Writer<impl Write>) -> io::Result<()> {
+    writer.write_record([
+        "sampled_at",
+        "sensor",
+        "name",
+        "value",
+        "unit",
+        "state",
+        "source",
+    ])?;
+    Ok(())
+}
+
+fn sensor_csv_row(
+    writer: &mut csv::Writer<impl Write>,
+    sensor: usize,
+    sample: &Sample,
+) -> io::Result<()> {
+    writer.write_record([
+        timestamp(sample.at),
+        sensor.to_string(),
+        spreadsheet(&sample.name),
+        sample
+            .value
+            .filter(|value| sample.state == nucelvo_core::State::Ok && value.is_finite())
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
+        sample.unit.into(),
+        code(sample.state),
+        spreadsheet(sample.source),
+    ])?;
+    Ok(())
+}
+
+/// Writes sensor CSV batches with file-local identifiers and no retained history.
+pub struct SensorCsv<W: Write> {
+    writer: csv::Writer<W>,
+    sensors: BTreeMap<String, usize>,
+}
+
+impl<W: Write> SensorCsv<W> {
+    pub fn new(output: W) -> io::Result<Self> {
+        let mut writer = csv::Writer::from_writer(output);
+        sensor_csv_header(&mut writer)?;
+        writer.flush()?;
+        Ok(Self {
+            writer,
+            sensors: BTreeMap::new(),
+        })
+    }
+
+    pub fn write_batch(&mut self, samples: &[Sample]) -> io::Result<()> {
+        for sample in samples {
+            let next = self.sensors.len();
+            let sensor = *self.sensors.entry(sample.id.clone()).or_insert(next);
+            sensor_csv_row(&mut self.writer, sensor, sample)?;
+        }
+        self.writer.flush()
     }
 }
 
@@ -501,6 +543,12 @@ pub fn source_label(source: &str, pt: bool) -> &'static str {
             "Windows CPU cache topology",
             "Topologia de cache da CPU no Windows",
         ),
+        "Win32 · processor core topology" => (
+            "Windows CPU core topology",
+            "Topologia de núcleos da CPU no Windows",
+        ),
+        "x86 · CPUID" => ("CPUID", "CPUID"),
+        "Rust · x86 feature detection" => ("x86 runtime detection", "Detecção x86 em execução"),
         "Win32 · GetSystemPowerStatus" => ("Windows power status", "Estado de energia do Windows"),
         "Win32 · Display settings" => (
             "Windows display settings",

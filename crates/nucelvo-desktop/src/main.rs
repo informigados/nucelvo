@@ -5,6 +5,7 @@ mod graph;
 mod inventory_view;
 mod live;
 mod preferences;
+mod recording;
 #[cfg(windows)]
 mod window_windows;
 mod workers;
@@ -21,7 +22,7 @@ use std::{
 };
 
 use chrono::{Local, Utc};
-use nucelvo_core::{Category, Monitor, Snapshot, State};
+use nucelvo_core::{Category, Monitor, Sample, Snapshot, State};
 use nucelvo_report::{Format, Report, Scope, sensor_name, sensor_value, source_label};
 use preferences::{Language, Preferences, Theme};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -30,6 +31,7 @@ slint::include_modules!();
 
 const SENSOR_PAGE: i32 = 7;
 const STORAGE_PAGE: i32 = 5;
+const GRAPHICS_PAGE: i32 = 4;
 const EXPORT_PAGE: i32 = 8;
 const PAGE_SIZE: usize = 100;
 const RANGES: [u64; 3] = [60, 300, 900];
@@ -40,18 +42,24 @@ struct App {
     snapshot: Option<Snapshot>,
     pending_base: Option<Snapshot>,
     monitor: Monitor,
-    inventory_query: String,
+    inventory_queries: [String; 7],
     metric_query: String,
     selected: String,
     metric_keys: Vec<String>,
+    comparison_key: String,
+    comparison_keys: Vec<String>,
+    paused_at: Option<Instant>,
     inline_open: [bool; 7],
     inline_selected: [String; 7],
     storage_choices: Vec<usize>,
     storage_selected: Option<usize>,
+    gpu_devices: Vec<live::GpuDevice>,
+    gpu_selected: Option<String>,
     live_metrics: Rc<VecModel<LiveMetric>>,
     clipboard: Option<arboard::Clipboard>,
     report: Option<(Arc<Report>, Format)>,
     report_folder: Arc<Mutex<Option<PathBuf>>>,
+    recording: Option<recording::Recording>,
 }
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
@@ -65,14 +73,27 @@ fn category(page: i32) -> Option<Category> {
 }
 
 fn inventory(app: &mut App, window: &MainWindow) {
+    let page = window.get_page();
+    let Some(query) = app.inventory_queries.get(page as usize) else {
+        return;
+    };
     let pt = window.get_portuguese();
-    let selected = category(window.get_page());
-    let query = app.inventory_query.trim().to_lowercase();
+    let selected = category(page);
+    let query = inventory_view::search_key(query.trim());
     let fields = app
         .snapshot
         .as_ref()
         .map_or(&[][..], |snapshot| snapshot.fields.as_slice());
-    let storage = window.get_page() == STORAGE_PAGE;
+    let overview = page == 0 && query.is_empty();
+    window.set_show_overview(overview);
+    if overview {
+        window.set_overview_items(model(inventory_view::overview(
+            fields,
+            pt,
+            !window.get_ready(),
+        )));
+    }
+    let storage = page == STORAGE_PAGE;
     let drives = if storage {
         inventory_view::drives(fields, pt)
     } else {
@@ -133,15 +154,7 @@ fn inventory(app: &mut App, window: &MainWindow) {
     }
     let mut matching: Vec<_> = fields
         .iter()
-        .filter(|field| {
-            selected.is_none_or(|category| field.category == category)
-                && (selected.is_some()
-                    || !query.is_empty()
-                    || matches!(
-                        field.key,
-                        "model" | "physical_memory" | "os" | "adapter" | "pci_id" | "disk"
-                    ))
-        })
+        .filter(|field| !overview && selected.is_none_or(|category| field.category == category))
         .filter(|field| {
             !storage
                 || app
@@ -160,6 +173,8 @@ fn inventory(app: &mut App, window: &MainWindow) {
                 field.device,
             )
         });
+    } else if selected == Some(Category::Cpu) {
+        matching.sort_by_key(|field| inventory_view::CpuSection::for_field(field));
     }
     let mut rows: Vec<Row> = matching
         .into_iter()
@@ -179,20 +194,14 @@ fn inventory(app: &mut App, window: &MainWindow) {
                 } else {
                     inventory_view::subgroup(field, &volumes).into()
                 };
+            } else if field.category == Category::Cpu {
+                row.subgroup = inventory_view::CpuSection::for_field(field)
+                    .label(pt)
+                    .into();
             }
             row
         })
-        .filter(|row| {
-            [
-                row.label.as_str(),
-                row.value.as_str(),
-                row.detail.as_str(),
-                row.group.as_str(),
-                row.note.as_str(),
-            ]
-            .iter()
-            .any(|value| value.to_lowercase().contains(&query))
-        })
+        .filter(|row| inventory_view::matches(row, &query))
         .collect();
     let mut previous = SharedString::default();
     let mut previous_subgroup = SharedString::default();
@@ -227,17 +236,41 @@ fn inventory(app: &mut App, window: &MainWindow) {
 fn monitor(app: &mut App, window: &MainWindow, rebuild_choices: bool) {
     let pt = window.get_portuguese();
     let page = window.get_page();
-    if matches!(page, 0 | 1 | 2 | 4 | 6) {
-        let metrics = live::metrics(&app.monitor, page, window.get_paused(), pt);
-        if page == 4 {
-            window.set_live_device(
-                metrics
+    if page == SENSOR_PAGE {
+        window.set_can_reset_statistics(app.monitor.series.values().any(|series| series.count > 0));
+    }
+    let now = app.paused_at.unwrap_or_else(Instant::now);
+    let specific_drive = page == STORAGE_PAGE && app.storage_selected.is_some();
+    if matches!(page, 0 | GRAPHICS_PAGE) {
+        let devices = live::gpu_devices(&app.monitor, now);
+        if devices != app.gpu_devices {
+            window.set_gpu_options(model(
+                devices
                     .iter()
-                    .find(|metric| !metric.detail.is_empty())
-                    .map(|metric| metric.detail.clone())
-                    .unwrap_or_default(),
-            );
+                    .map(|device| device.label.as_str().into())
+                    .collect(),
+            ));
+            app.gpu_devices = devices;
         }
+    }
+    let gpu_index = app
+        .gpu_devices
+        .iter()
+        .position(|device| Some(&device.key) == app.gpu_selected.as_ref())
+        .unwrap_or(0);
+    let gpu = app.gpu_devices.get(gpu_index);
+    if page == GRAPHICS_PAGE {
+        window.set_gpu_index(gpu_index as i32);
+        window.set_live_device(gpu.map_or("", |device| device.label.as_str()).into());
+    }
+    let inline_matches =
+        |sample| live::inline_matches(page, sample, gpu.map(|device| device.key.as_str()));
+    if matches!(page, 0 | 1 | 2 | 4 | 5 | 6) {
+        let metrics = if specific_drive {
+            Vec::new()
+        } else {
+            live::metrics(&app.monitor, page, now, pt, gpu)
+        };
         if metrics.len() == app.live_metrics.row_count() {
             for (index, reading) in metrics.into_iter().enumerate() {
                 if app.live_metrics.row_data(index).as_ref() != Some(&reading) {
@@ -250,13 +283,13 @@ fn monitor(app: &mut App, window: &MainWindow, rebuild_choices: bool) {
     }
     let inline = page < SENSOR_PAGE;
     let available = inline
+        && !specific_drive
         && (matches!(page, 0..=2)
-            || app.monitor.series.values().any(|series| {
-                series
-                    .points
-                    .back()
-                    .is_some_and(|sample| live::inline_matches(page, sample))
-            }));
+            || app
+                .monitor
+                .series
+                .values()
+                .any(|series| series.points.back().is_some_and(inline_matches)));
     window.set_inline_chart_available(available);
     let open = available && app.inline_open[page as usize];
     window.set_inline_chart_open(open);
@@ -266,7 +299,7 @@ fn monitor(app: &mut App, window: &MainWindow, rebuild_choices: bool) {
     let query = if inline {
         String::new()
     } else {
-        app.metric_query.trim().to_lowercase()
+        inventory_view::search_key(app.metric_query.trim())
     };
     let mut options = app
         .monitor
@@ -275,7 +308,7 @@ fn monitor(app: &mut App, window: &MainWindow, rebuild_choices: bool) {
         .filter_map(|(id, series)| {
             let sample = series.points.back()?;
             if !(if inline {
-                live::inline_matches(page, sample)
+                inline_matches(sample)
             } else {
                 live::group_matches(window.get_sensor_group(), sample)
             }) {
@@ -287,11 +320,8 @@ fn monitor(app: &mut App, window: &MainWindow, rebuild_choices: bool) {
             } else {
                 format!("{name} · {}", sample.unit)
             };
-            (shown.to_lowercase().contains(&query)
-                || source_label(sample.source, pt)
-                    .to_lowercase()
-                    .contains(&query))
-            .then_some((id.clone(), shown))
+            inventory_view::matches_texts(&query, &[&shown, source_label(sample.source, pt)])
+                .then_some((id.clone(), shown))
         })
         .collect::<Vec<_>>();
     options.sort_by(|a, b| {
@@ -332,10 +362,44 @@ fn monitor(app: &mut App, window: &MainWindow, rebuild_choices: bool) {
     if let Some((series, sample)) =
         series.and_then(|series| series.points.back().map(|sample| (series, sample)))
     {
-        let now = if window.get_paused() {
-            sample.seen
+        let comparison = if inline {
+            None
         } else {
-            Instant::now()
+            let keys = app
+                .monitor
+                .series
+                .iter()
+                .filter_map(|(id, other)| {
+                    let reading = other.points.back()?;
+                    (id != &sample.id
+                        && !sample.unit.is_empty()
+                        && reading.unit == sample.unit
+                        && (other.count > 0
+                            || other.points.iter().rev().any(|point| point.value.is_some())))
+                    .then(|| id.clone())
+                })
+                .collect::<Vec<_>>();
+            if rebuild_choices || keys != app.comparison_keys {
+                let none = if pt {
+                    "Sem comparação"
+                } else {
+                    "No comparison"
+                };
+                let names = std::iter::once(SharedString::from(none))
+                    .chain(keys.iter().filter_map(|key| {
+                        let reading = app.monitor.series.get(key)?.points.back()?;
+                        Some(SharedString::from(sensor_name(reading, pt)))
+                    }))
+                    .collect();
+                app.comparison_keys = keys;
+                window.set_comparison_options(model(names));
+            }
+            let index = app
+                .comparison_keys
+                .iter()
+                .position(|key| key == &app.comparison_key);
+            window.set_comparison_index(index.map_or(0, |index| index as i32 + 1));
+            index.and_then(|index| app.monitor.series.get(&app.comparison_keys[index]))
         };
         let stat = |value| {
             if series.count > 0 {
@@ -344,7 +408,8 @@ fn monitor(app: &mut App, window: &MainWindow, rebuild_choices: bool) {
                 SharedString::from("—")
             }
         };
-        window.set_current_value(live::current(sample, window.get_paused(), pt).into());
+        window.set_current_value(live::current(sample, now, pt).into());
+        window.set_current_fraction(live::usage_fraction(sample, now));
         window.set_metric_tone(live::tone(sample));
         window.set_metric_icon(live::icon(sample));
         window.set_low_value(stat(series.min));
@@ -359,10 +424,24 @@ fn monitor(app: &mut App, window: &MainWindow, rebuild_choices: bool) {
             .into(),
         );
         let range = Duration::from_secs(RANGES[window.get_range_index() as usize]);
-        let plot = graph::plot(series, now, range, pt);
-        window.set_has_graph(!plot.path.is_empty());
+        let plot = graph::plot(series, comparison, now, range, pt);
+        window.set_has_graph(!plot.path.is_empty() || !plot.comparison.is_empty());
         window.set_graph(plot.path.into());
         window.set_graph_area(plot.area.into());
+        window.set_comparison_graph(plot.comparison.into());
+        window.set_comparison_value(
+            comparison
+                .and_then(|other| other.points.back())
+                .map(|reading| {
+                    format!(
+                        "{} · {}",
+                        sensor_name(reading, pt),
+                        live::current(reading, now, pt)
+                    )
+                    .into()
+                })
+                .unwrap_or_default(),
+        );
         window.set_axis_low(plot.low.into());
         window.set_axis_high(plot.high.into());
     } else {
@@ -377,9 +456,15 @@ fn monitor(app: &mut App, window: &MainWindow, rebuild_choices: bool) {
         window.set_metric_detail("".into());
         window.set_metric_tone(0);
         window.set_metric_icon(9);
+        window.set_current_fraction(-1.0);
         window.set_axis_low("".into());
         window.set_axis_high("".into());
         window.set_has_graph(false);
+        window.set_comparison_options(model(Vec::new()));
+        window.set_comparison_index(0);
+        window.set_comparison_graph("".into());
+        window.set_comparison_value("".into());
+        app.comparison_keys.clear();
     }
 }
 
@@ -475,6 +560,7 @@ fn bind(
         }
         window.set_page(page);
         if page < SENSOR_PAGE {
+            window.set_inventory_search_text(app.inventory_queries[page as usize].as_str().into());
             inventory(&mut app, &window);
         }
         monitor(&mut app, &window, true);
@@ -532,7 +618,10 @@ fn bind(
             return;
         };
         let mut app = data.borrow_mut();
-        app.inventory_query = query.into();
+        let Some(current) = app.inventory_queries.get_mut(window.get_page() as usize) else {
+            return;
+        };
+        *current = query.into();
         inventory(&mut app, &window);
     });
     let weak = window.as_weak();
@@ -545,6 +634,19 @@ fn bind(
                 .and_then(|index| app.storage_choices.get(index).copied());
             app.storage_selected = selected;
             inventory(&mut app, &window);
+            monitor(&mut app, &window, true);
+        }
+    });
+    let weak = window.as_weak();
+    let data = Rc::clone(app);
+    window.on_gpu_selected(move |index| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let mut app = data.borrow_mut();
+        if let Some(device) = app.gpu_devices.get(index as usize) {
+            app.gpu_selected = Some(device.key.clone());
+            monitor(&mut app, &window, true);
         }
     });
     let data = Rc::clone(app);
@@ -567,7 +669,53 @@ fn bind(
         let paused = !window.get_paused();
         state.paused.store(paused, Ordering::Relaxed);
         window.set_paused(paused);
-        monitor(&mut data.borrow_mut(), &window, false);
+        let mut app = data.borrow_mut();
+        app.paused_at = paused.then(Instant::now);
+        monitor(&mut app, &window, false);
+    });
+    let weak = window.as_weak();
+    let data = Rc::clone(app);
+    window.on_reset_statistics(move || {
+        if let Some(window) = weak.upgrade()
+            && window.get_page() == SENSOR_PAGE
+        {
+            let mut app = data.borrow_mut();
+            app.monitor.reset_statistics();
+            monitor(&mut app, &window, false);
+        }
+    });
+    let weak = window.as_weak();
+    let data = Rc::clone(app);
+    window.on_motion_selected(move |reduce| {
+        if let Some(window) = weak.upgrade() {
+            let mut app = data.borrow_mut();
+            app.preferences.reduce_motion = reduce;
+            window.set_reduce_motion(reduce);
+            window.set_save_failed(preferences::save(app.preferences).is_err());
+        }
+    });
+    let weak = window.as_weak();
+    let data = Rc::clone(app);
+    window.on_toggle_recording(move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let mut app = data.borrow_mut();
+        if let Some(recording) = app.recording.as_mut() {
+            if recording.accepting() {
+                recording.stop();
+                window.set_recording_status(RecordingStatus::Stopping);
+            }
+        } else if !window.get_export_busy() && !window.get_paused() {
+            window.set_recording_path("".into());
+            match recording::Recording::choose(window.get_portuguese()) {
+                Ok(recording) => {
+                    app.recording = Some(recording);
+                    window.set_recording_status(RecordingStatus::Choosing);
+                }
+                Err(_) => window.set_recording_status(RecordingStatus::Failed),
+            }
+        }
     });
     let weak = window.as_weak();
     let data = Rc::clone(app);
@@ -622,6 +770,19 @@ fn bind(
             window.set_metric_index(index);
             monitor(&mut app, &window, false);
         }
+    });
+    let weak = window.as_weak();
+    let data = Rc::clone(app);
+    window.on_comparison_changed(move |index| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let mut app = data.borrow_mut();
+        app.comparison_key = usize::try_from(index - 1)
+            .ok()
+            .and_then(|index| app.comparison_keys.get(index).cloned())
+            .unwrap_or_default();
+        monitor(&mut app, &window, false);
     });
     let weak = window.as_weak();
     let data = Rc::clone(app);
@@ -720,7 +881,10 @@ fn bind_export(window: &MainWindow, app: &Rc<RefCell<App>>) {
         let Some((report, format)) = data.borrow().report.clone() else {
             return;
         };
-        if window.get_export_busy() || window.get_update_download_state() == 3 {
+        if window.get_export_busy()
+            || window.get_recording_status() == RecordingStatus::Choosing
+            || window.get_update_download_state() == 3
+        {
             return;
         }
         window.set_export_busy(true);
@@ -778,7 +942,30 @@ fn bind_export(window: &MainWindow, app: &Rc<RefCell<App>>) {
     });
 }
 
+fn update_recording(window: &MainWindow, app: &mut App) {
+    let Some(recording) = app.recording.as_mut() else {
+        return;
+    };
+    if let Some(path) = recording.poll_started() {
+        window.set_recording_path(path.to_string_lossy().as_ref().into());
+        window.set_recording_status(RecordingStatus::Active);
+    }
+    if recording.is_finished() {
+        let recording = app.recording.take().unwrap();
+        let overflowed = recording.overflowed;
+        let status = match recording.finish() {
+            Ok(Some(_)) if overflowed => RecordingStatus::Slow,
+            Ok(Some(_)) => RecordingStatus::Saved,
+            Ok(None) => RecordingStatus::Idle,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => RecordingStatus::Exists,
+            Err(_) => RecordingStatus::Failed,
+        };
+        window.set_recording_status(status);
+    }
+}
+
 fn update(window: &MainWindow, app: &mut App, updates: workers::Updates) {
+    update_recording(window, app);
     let inventory_changed = updates.base.is_some() || updates.details.is_some();
     if let Some(base) = updates.base {
         if app.snapshot.is_none() {
@@ -804,21 +991,33 @@ fn update(window: &MainWindow, app: &mut App, updates: workers::Updates) {
     if window.get_paused() {
         return;
     }
+    let recording_started = app
+        .recording
+        .as_ref()
+        .filter(|recording| recording.accepting())
+        .and_then(|recording| recording.started);
+    let mut batch = Vec::new();
+    let record = |monitor: &mut Monitor, batch: &mut Vec<Sample>, sample: Sample| {
+        if recording_started.is_some_and(|started| sample.seen >= started) {
+            batch.push(sample.clone());
+        }
+        monitor.record(sample);
+    };
     let mut changed = false;
     if let Some(samples) = updates.fast {
         for sample in samples {
-            app.monitor.record(sample);
+            record(&mut app.monitor, &mut batch, sample);
         }
         changed = true;
     }
     if let Some(samples) = updates.logical {
         for sample in samples {
-            app.monitor.record(sample);
+            record(&mut app.monitor, &mut batch, sample);
         }
     }
     if let Some(samples) = updates.network {
         for sample in samples {
-            app.monitor.record(sample);
+            record(&mut app.monitor, &mut batch, sample);
         }
         changed = true;
     }
@@ -842,16 +1041,61 @@ fn update(window: &MainWindow, app: &mut App, updates: workers::Updates) {
             sample.at = Utc::now();
             sample.state = State::Stale;
             sample.value = None;
-            app.monitor.record(sample);
+            record(&mut app.monitor, &mut batch, sample);
         }
         for sample in samples {
-            app.monitor.record(sample);
+            record(&mut app.monitor, &mut batch, sample);
         }
         changed = true;
+    }
+    if let Some(recording) = app.recording.as_mut() {
+        recording.submit(batch);
+        if recording.overflowed {
+            window.set_recording_status(RecordingStatus::Stopping);
+        }
     }
     if changed && !window.window().is_minimized() {
         monitor(app, window, false);
     }
+}
+
+fn smoke_gpu_selection(window: &MainWindow, app: &Rc<RefCell<App>>) -> bool {
+    let old = std::mem::take(&mut app.borrow_mut().monitor);
+    for (id, name, unit) in [
+        ("gpu:fixture:a:load", "GPU usage · Card A #1", "%"),
+        (
+            "gpu:fixture:b:temperature",
+            "GPU temperature · Card B #2",
+            "°C",
+        ),
+    ] {
+        app.borrow_mut().monitor.record(Sample {
+            id: id.into(),
+            name: name.into(),
+            name_pt: None,
+            at: Utc::now(),
+            seen: Instant::now(),
+            unit,
+            source: "test",
+            state: State::Ok,
+            value: Some(48.0),
+        });
+    }
+    window.invoke_navigate(GRAPHICS_PAGE);
+    monitor(&mut app.borrow_mut(), window, true);
+    window.invoke_gpu_selected(1);
+    window.invoke_open_sensor("gpu:fixture:b:temperature".into());
+    let passed = window.get_gpu_options().row_count() == 2
+        && window.get_live_device() == "Card B #2"
+        && window.get_live_metrics().row_count() == 1
+        && window.get_metric_options().row_count() == 1
+        && window.get_has_graph();
+    let mut app = app.borrow_mut();
+    app.monitor = old;
+    app.gpu_selected = None;
+    app.inline_selected[GRAPHICS_PAGE as usize].clear();
+    app.inline_open[GRAPHICS_PAGE as usize] = false;
+    passed
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -892,6 +1136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         preferences::load()
     };
     preference(&window, settings.language);
+    window.set_reduce_motion(settings.reduce_motion);
     if settings.theme != Theme::System {
         window.invoke_apply_theme(settings.theme.choice());
     }
@@ -913,11 +1158,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }));
     window.set_live_metrics(ModelRc::from(Rc::clone(&app.borrow().live_metrics)));
     bind(&window, &app, &control, refresh);
+    inventory(&mut app.borrow_mut(), &window);
     monitor(&mut app.borrow_mut(), &window, true);
     let timer = Timer::default();
     let weak = window.as_weak();
     let smoke_result = Rc::new(Cell::new(None));
     let result = Rc::clone(&smoke_result);
+    let app_on_exit = Rc::clone(&app);
     let mut was_minimized = false;
     timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
         // Slint can service another timer tick before the backend exits the event loop.
@@ -1001,6 +1248,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let light = !window.get_dark_mode();
             window.invoke_apply_theme(Theme::Dark.choice());
             let theme_switch = light && window.get_dark_mode();
+            let overview_summary = window.get_show_overview()
+                && window.get_overview_items().row_count() == Category::ALL.len();
+            window.set_inventory_search_text("processor".into());
+            window.invoke_search("processor".into());
+            let overview_search = !window.get_show_overview() && window.get_rows().row_count() > 0;
+            window.invoke_navigate(2);
+            let independent_search = window.get_inventory_search_text().is_empty();
+            window.invoke_navigate(0);
+            let search_restored = window.get_inventory_search_text() == "processor";
+            window.set_inventory_search_text("".into());
+            window.invoke_search("".into());
             window.invoke_open_sensor("cpu:load".into());
             let inline_cpu = window.get_page() == 0
                 && window.get_inline_chart_open()
@@ -1021,12 +1279,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 window.get_inline_chart_open() && window.get_has_graph()
                     && window.get_metric_icon() == 16
             });
+            let gpu_selection = smoke_gpu_selection(&window, &app);
             let native_cache = !require_native_cache || {
                 window.invoke_navigate(1);
                 let rows = window.get_rows();
                 ["Total L1 data cache", "Total L1 instruction cache", "Total L2 cache", "Total L3 cache"]
                     .iter().all(|label| rows.iter().any(|row| row.label == *label
                         && row.copyable && !row.note.is_empty()))
+            };
+            let native_topology = !require_native_cache || {
+                window.invoke_navigate(1);
+                let rows = window.get_rows();
+                ["Physical cores", "Cores with multiple threads"]
+                    .iter().all(|label| rows.iter().any(|row| row.label == *label
+                        && row.copyable && row.detail == "Windows CPU core topology"))
             };
             let memory_diagnostics = !require_memory_diagnostics || {
                 window.invoke_navigate(2);
@@ -1059,7 +1325,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             window.invoke_navigate(SENSOR_PAGE);
             let chart_visible = window.get_has_graph();
+            let memory_index = app.borrow().comparison_keys.iter().position(|key| key == "memory:load");
+            let comparison_chart = memory_index.is_some_and(|index| {
+                window.invoke_comparison_changed(index as i32 + 1);
+                let visible = !window.get_comparison_graph().is_empty() && !window.get_comparison_value().is_empty();
+                window.invoke_comparison_changed(0);
+                visible && window.get_comparison_graph().is_empty()
+            });
             let state = app.borrow();
+            let processor_identity = !cfg!(target_arch = "x86_64") || state.snapshot.as_ref().is_some_and(|snapshot| {
+                ["cpuid_vendor", "cpuid_family", "cpuid_model", "cpuid_stepping", "cpu_instruction_sets"]
+                    .iter()
+                    .all(|key| snapshot.fields.iter().any(|field| field.key == *key && field.state == State::Ok))
+            });
             let real = state.snapshot.as_ref().is_some_and(|snapshot| {
                 ["model", "physical_memory", "os"].iter().all(|key| {
                     snapshot
@@ -1110,20 +1388,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         sensors.save(&dir.path().join(format!("sensors.{}", format.extension())), *format).is_ok()
                     })
             });
+            drop(state);
+            window.invoke_pause();
+            let current = window.get_current_value();
+            window.invoke_reset_statistics();
+            let statistics_reset = window.get_current_value() == current && window.get_has_graph()
+                && window.get_low_value() == "—" && window.get_high_value() == "—"
+                && window.get_average_value() == "—" && !window.get_can_reset_statistics();
+            window.invoke_pause();
             let checks = [
                 ("language switching", english && pt && english_restored),
                 ("theme switching", theme_switch),
                 ("Overview CPU chart", inline_cpu),
+                ("Overview hardware summary", overview_summary),
+                ("Inventory search by page", overview_search && independent_search && search_restored),
                 ("GPU sensor link", sensor_link),
                 ("Storage layout", storage_layout),
                 ("uptime explanation", uptime_note),
                 ("network inventory", network_inventory),
                 ("network rate chart", network_chart),
                 ("GPU clock chart", clock_chart),
+                ("Live graphics adapter selection", gpu_selection),
                 ("native CPU cache inventory", native_cache),
+                ("native CPU core topology", native_topology),
                 ("memory diagnostics", memory_diagnostics),
                 ("hardware inventory", real),
                 ("Sensors chart", chart_visible),
+                ("Sensors comparison", comparison_chart),
+                ("Session statistics reset", statistics_reset),
+                ("Processor identity", processor_identity),
                 ("report formats", saved && !report.is_empty()),
                 ("drive health readings", !require_storage || storage_readings),
             ];
@@ -1150,6 +1443,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     timer.stop();
     control.stopping.store(true, Ordering::Relaxed);
     fast.thread().unpark();
+    if let Some(mut recording) = app_on_exit.borrow_mut().recording.take() {
+        recording.poll_started();
+        if recording.started.is_some() || recording.is_finished() {
+            recording.finish()?;
+        }
+    }
     drop(window);
     fast.join()
         .map_err(|_| io::Error::other("live sampling failed"))?;

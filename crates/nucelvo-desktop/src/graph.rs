@@ -1,4 +1,4 @@
-use nucelvo_core::Series;
+use nucelvo_core::{Sample, Series};
 use nucelvo_report::sensor_value;
 use std::{
     fmt::Write,
@@ -7,14 +7,22 @@ use std::{
 
 pub struct Plot {
     pub path: String,
+    pub comparison: String,
     pub area: String,
     pub low: String,
     pub high: String,
 }
 
-pub fn plot(series: &Series, now: Instant, range: Duration, pt: bool) -> Plot {
+pub fn plot(
+    series: &Series,
+    comparison: Option<&Series>,
+    now: Instant,
+    range: Duration,
+    pt: bool,
+) -> Plot {
     let mut result = Plot {
         path: String::new(),
+        comparison: String::new(),
         area: String::new(),
         low: String::new(),
         high: String::new(),
@@ -22,19 +30,25 @@ pub fn plot(series: &Series, now: Instant, range: Duration, pt: bool) -> Plot {
     let Some(last) = series.points.back() else {
         return result;
     };
-    let recent = series
-        .points
+    let primary = recent_points(series, now, range);
+    let comparison = comparison
+        .filter(|other| {
+            other
+                .points
+                .back()
+                .is_some_and(|sample| sample.unit == last.unit)
+        })
+        .map(|other| recent_points(other, now, range))
+        .unwrap_or_default();
+    let span = primary
         .iter()
-        .filter(|point| now.saturating_duration_since(point.seen) <= range)
-        .collect::<Vec<_>>();
-    let span = recent.iter().filter_map(|sample| sample.value).fold(
-        None,
-        |span: Option<(f64, f64)>, value| {
+        .chain(&comparison)
+        .filter_map(|sample| sample.value)
+        .fold(None, |span: Option<(f64, f64)>, value| {
             Some(span.map_or((value, value), |(min, max)| {
                 (min.min(value), max.max(value))
             }))
-        },
-    );
+        });
     let Some((minimum, maximum)) = span else {
         return result;
     };
@@ -49,6 +63,49 @@ pub fn plot(series: &Series, now: Instant, range: Duration, pt: bool) -> Plot {
     };
     result.low = sensor_value(low, last.unit, pt);
     result.high = sensor_value(high, last.unit, pt);
+    (result.path, result.area) = curve(&primary, now, range, low, high);
+    (result.comparison, _) = curve(&comparison, now, range, low, high);
+    result
+}
+
+pub fn sparkline(series: &Series, now: Instant) -> String {
+    let range = Duration::from_secs(60);
+    let recent = recent_points(series, now, range);
+    let mut values = recent.iter().filter_map(|sample| sample.value);
+    let Some(first) = values.next() else {
+        return String::new();
+    };
+    let Some(second) = values.next() else {
+        return String::new();
+    };
+    let (low, high) = values.fold(
+        (first.min(second), first.max(second)),
+        |(low, high), value| (low.min(value), high.max(value)),
+    );
+    let pad = ((high - low) * 0.12).max(0.1);
+    curve(&recent, now, range, low - pad, high + pad).0
+}
+
+fn recent_points(series: &Series, now: Instant, range: Duration) -> Vec<&Sample> {
+    series
+        .points
+        .iter()
+        .filter(|point| now.saturating_duration_since(point.seen) <= range)
+        .collect()
+}
+
+fn curve(
+    recent: &[&Sample],
+    now: Instant,
+    range: Duration,
+    low: f64,
+    high: f64,
+) -> (String, String) {
+    let mut path = String::new();
+    let mut area = String::new();
+    let Some(last) = recent.last() else {
+        return (path, area);
+    };
     let cadence = if last.id.starts_with("cpu:")
         || last.id.starts_with("memory:")
         || last.id.starts_with("network:")
@@ -64,13 +121,13 @@ pub fn plot(series: &Series, now: Instant, range: Duration, pt: bool) -> Plot {
     let mut edge = None;
     for (index, sample) in recent.iter().enumerate() {
         let Some(value) = sample.value else {
-            close_area(&mut result.area, edge.take());
+            close_area(&mut area, edge.take());
             previous = None;
             draw_line = false;
             continue;
         };
         if previous.is_some_and(|seen| sample.seen.saturating_duration_since(seen) > gap) {
-            close_area(&mut result.area, edge.take());
+            close_area(&mut area, edge.take());
             draw_line = false;
         }
         previous = Some(sample.seen);
@@ -81,17 +138,17 @@ pub fn plot(series: &Series, now: Instant, range: Duration, pt: bool) -> Plot {
         let x = 998.0 - 996.0 * age / range.as_secs_f64();
         let y = (98.0 - 96.0 * (value - low) / (high - low)).clamp(2.0, 98.0);
         if draw_line {
-            let _ = write!(result.path, " L{x:.1},{y:.1}");
-            let _ = write!(result.area, " L{x:.1},{y:.1}");
+            let _ = write!(path, " L{x:.1},{y:.1}");
+            let _ = write!(area, " L{x:.1},{y:.1}");
         } else {
-            let _ = write!(result.path, " M{x:.1},{y:.1} h0.3");
-            let _ = write!(result.area, " M{x:.1},100 L{x:.1},{y:.1}");
+            let _ = write!(path, " M{x:.1},{y:.1} h0.3");
+            let _ = write!(area, " M{x:.1},100 L{x:.1},{y:.1}");
         }
         edge = Some(x);
         draw_line = true;
     }
-    close_area(&mut result.area, edge);
-    result
+    close_area(&mut area, edge);
+    (path, area)
 }
 
 fn close_area(area: &mut String, edge: Option<f64>) {
@@ -134,6 +191,7 @@ mod tests {
         }
         let plot = plot(
             &monitor.series["cpu:load"],
+            None,
             start + Duration::from_secs(8),
             Duration::from_secs(60),
             false,
@@ -142,5 +200,41 @@ mod tests {
         assert_eq!(plot.path.matches('L').count(), 1);
         assert_eq!(plot.area.matches('Z').count(), 3);
         assert_eq!((plot.low.as_str(), plot.high.as_str()), ("0.0%", "100.0%"));
+    }
+
+    #[test]
+    fn comparison_uses_a_shared_scale_and_rejects_different_units() {
+        let now = Instant::now();
+        let range = Duration::from_secs(60);
+        let mut monitor = Monitor::default();
+        for (id, unit, value) in [
+            ("temp:a", "°C", 30.0),
+            ("temp:b", "°C", 70.0),
+            ("fan", "RPM", 1800.0),
+        ] {
+            monitor.record(Sample {
+                id: id.into(),
+                seen: now,
+                at: chrono::Utc::now(),
+                name: id.into(),
+                name_pt: None,
+                unit,
+                source: "test",
+                state: State::Ok,
+                value: Some(value),
+            });
+        }
+        let primary = &monitor.series["temp:a"];
+        let pair = plot(primary, Some(&monitor.series["temp:b"]), now, range, false);
+        assert_eq!(pair.low, sensor_value(25.2, "°C", false));
+        assert_eq!(pair.high, sensor_value(74.8, "°C", false));
+        assert_ne!(pair.path, pair.comparison);
+        assert!(!pair.comparison.is_empty());
+
+        let incompatible = plot(primary, Some(&monitor.series["fan"]), now, range, false);
+        let single = plot(primary, None, now, range, false);
+        assert_eq!(incompatible.path, single.path);
+        assert_eq!(incompatible.high, single.high);
+        assert!(incompatible.comparison.is_empty());
     }
 }

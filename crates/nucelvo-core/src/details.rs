@@ -129,6 +129,14 @@ impl Field {
     pub fn group(&self, pt: bool) -> String {
         let label = self.category.label(pt);
         let (device, number) = match self.category {
+            Category::Cpu if self.device > 0 && self.key.starts_with("core_efficiency_") => {
+                let class = if pt {
+                    "Classe de eficiência"
+                } else {
+                    "Efficiency class"
+                };
+                return format!("{class} {}", self.device - 1);
+            }
             Category::System if self.device >= 20_000 => {
                 let adapter = if pt {
                     "Adaptador de rede"
@@ -214,6 +222,15 @@ pub struct Monitor {
 }
 
 impl Monitor {
+    pub fn reset_statistics(&mut self) {
+        for series in self.series.values_mut() {
+            series.count = 0;
+            series.min = 0.0;
+            series.max = 0.0;
+            series.mean = 0.0;
+        }
+    }
+
     pub fn record(&mut self, mut sample: Sample) {
         if !self.series.contains_key(&sample.id) && self.series.len() >= MAX_SERIES {
             return;
@@ -283,5 +300,32 @@ mod tests {
         assert_eq!(series.count, 901);
         assert_eq!((series.min, series.max, series.mean), (20.0, 20.0, 20.0));
         assert!(series.points[1].value.is_none());
+    }
+
+    #[test]
+    fn resetting_statistics_preserves_history_and_starts_a_new_aggregate() {
+        let mut monitor = Monitor::default();
+        let mut sample = Sample {
+            seen: Instant::now(),
+            at: Utc::now(),
+            id: "test:usage".into(),
+            name: "Usage".into(),
+            name_pt: None,
+            unit: "%",
+            source: "test",
+            state: State::Ok,
+            value: Some(75.0),
+        };
+        monitor.record(sample.clone());
+        monitor.reset_statistics();
+        let reset = &monitor.series["test:usage"];
+        assert_eq!(reset.count, 0);
+        assert_eq!(reset.points.back().unwrap().value, Some(75.0));
+        sample.value = Some(0.0);
+        monitor.record(sample);
+        let updated = &monitor.series["test:usage"];
+        assert_eq!(updated.count, 1);
+        assert_eq!((updated.min, updated.max, updated.mean), (0.0, 0.0, 0.0));
+        assert_eq!(updated.points.len(), 2);
     }
 }

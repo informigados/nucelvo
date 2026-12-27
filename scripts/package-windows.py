@@ -135,6 +135,8 @@ def write_notices(destination, makensis):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--makensis", help="Path to the NSIS 3 compiler")
+    parser.add_argument("--target-dir", type=Path, default=ROOT / "target",
+                        help="Cargo build cache directory")
     parser.add_argument("--signtool", help="Path to the Windows SDK SignTool executable")
     parser.add_argument("--signing-thumbprint", help="Code-signing certificate thumbprint in the current user's My store")
     parser.add_argument("--timestamp-url", help="HTTPS URL for the certificate provider's RFC 3161 timestamp service")
@@ -152,7 +154,7 @@ def main():
     env.pop("RUSTFLAGS", None)
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
     env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"] = "-C target-feature=+crt-static"
-    target_dir = ROOT / "target"
+    target_dir = args.target_dir.resolve()
     run(["cargo", "build", "--release", "--locked", "--target", TARGET, "--target-dir", str(target_dir)], env=env)
     binary = target_dir / TARGET / "release" / "nucelvo.exe"
     run([str(binary), "--smoke-test", "--require-logical-cpu"], timeout=45)

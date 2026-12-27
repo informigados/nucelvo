@@ -5,8 +5,10 @@ Nucelvo aims to make hardware inventory and sensor readings usable with a keyboa
 ## Using the desktop app
 
 - Use **Tab** and **Shift+Tab** to move through controls. On inventory and sensor screens with search, press **Ctrl+F** to focus the search field.
+- Use the shortcuts in **Overview** to open a component's inventory. Search from Overview to find fields across components. Each component screen keeps its own inventory search.
 - Use the light or dark theme buttons beside the language selector. The interface offers English and Brazilian Portuguese.
 - Open **Sensors** to read the current value and available session statistics as text. Sensor reports can be exported as TXT or CSV.
+- Open **About** and select **Reduce motion** to disable animations on live reading indicators. Use the comparison selector in **Sensors** to compare readings with the same unit. The primary curve is solid and the comparison curve is dashed. Both current values appear as text.
 
 ## Tested environments and limitations
 

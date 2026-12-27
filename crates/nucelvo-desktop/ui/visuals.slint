@@ -5,6 +5,26 @@ export component ActionButton inherits Button {
     colorize-icon: true;
 }
 
+export component UsageTrack inherits Rectangle {
+    in property <float> fraction;
+    in property <color> ink;
+    in property <color> track;
+    in property <bool> motion;
+    height: 4px;
+    border-radius: 2px;
+    background: root.track;
+    clip: true;
+    accessible-role: none;
+    Rectangle {
+        x: 0px;
+        height: parent.height;
+        width: parent.width * root.fraction;
+        border-radius: 2px;
+        background: root.ink;
+        animate width { duration: root.motion ? 150ms : 0ms; easing: ease-out; }
+    }
+}
+
 export component CopyButton inherits ActionButton {
     in property <string> copy-value;
     in property <string> label;
@@ -109,6 +129,10 @@ export component Glyph inherits Path {
         : symbol == 14 ? "M12 4 V16 M7 11 L12 16 L17 11 M5 20 H19"
         : symbol == 15 ? "M12 16 V4 M7 9 L12 4 L17 9 M5 20 H19"
         : symbol == 16 ? "M2 12 H6 V6 H12 V18 H18 V12 H22"
+        : symbol == 17 ? "M12 2 C13 7 20 9 20 15 A8 8 0 0 1 4 15 C4 11 6 8 9 6 C8 10 10 11 11 11 C13 8 13 5 12 2 Z M12 13 C13 16 16 17 15 19 A3 3 0 0 1 9 19 C8 17 11 15 12 13 Z"
+        : symbol == 18 ? "M5 19 L19 5 M10 7 A2.5 2.5 0 1 1 5 7 A2.5 2.5 0 1 1 10 7 Z M19 17 A2.5 2.5 0 1 1 14 17 A2.5 2.5 0 1 1 19 17 Z"
+        : symbol == 19 ? "M12 3 L22 20 H2 Z M12 9 V14 M12 17 V17.1"
+        : symbol == 20 ? "M3 7 H19 V17 H3 Z M19 10 H21 V14 H19 M6 10 H12 V14 H6 Z"
         : "M4 19 V13 H7 V19 M10 19 V9 H13 V19 M16 19 V5 H19 V19 M3 19 H21";
     accessible-role: none;
 }
@@ -169,6 +193,8 @@ export component AuthorCard inherits Rectangle {
 
 export component ChartPlot inherits Rectangle {
     in property <string> curve;
+    in property <string> comparison-curve;
+    in property <color> comparison-color;
     in property <string> area;
     in property <string> upper;
     in property <string> lower;
@@ -203,7 +229,7 @@ export component ChartPlot inherits Rectangle {
                 width: 1px;
                 background: root.grid;
             }
-            if root.has-data : Path {
+            if root.has-data && root.area != "" : Path {
                 width: parent.width;
                 height: parent.height;
                 commands: root.area;
@@ -212,12 +238,25 @@ export component ChartPlot inherits Rectangle {
                 viewbox-width: 1000;
                 viewbox-height: 100;
             }
-            if root.has-data : Path {
+            if root.has-data && root.curve != "" : Path {
                 width: parent.width;
                 height: parent.height;
                 commands: root.curve;
                 stroke: root.accent;
                 stroke-width: 1.6px;
+                stroke-line-cap: round;
+                fill: transparent;
+                fit: fill;
+                viewbox-width: 1000;
+                viewbox-height: 100;
+            }
+            if root.comparison-curve != "" : Path {
+                width: parent.width;
+                height: parent.height;
+                commands: root.comparison-curve;
+                stroke: root.comparison-color;
+                stroke-width: 1.6px;
+                stroke-dash-array: [5px, 3px];
                 stroke-line-cap: round;
                 fill: transparent;
                 fit: fill;

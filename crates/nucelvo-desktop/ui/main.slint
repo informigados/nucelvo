@@ -1,6 +1,8 @@
 ﻿import { CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 
-import { ActionButton, AuthorCard, ChartPlot, CopyButton, Glyph, ThemeOption } from "visuals.slint";
+import { ActionButton, AuthorCard, ChartPlot, CopyButton, Glyph, ThemeOption, UsageTrack } from "visuals.slint";
+
+export enum RecordingStatus { idle, choosing, active, stopping, saved, slow, exists, failed }
 
 export struct Row {
     label: string,
@@ -14,6 +16,7 @@ export struct Row {
     note: string,
     copyable: bool,
     warning: bool,
+    glyph: int,
 }
 
 export struct LiveMetric {
@@ -24,6 +27,94 @@ export struct LiveMetric {
     tone: int,
     glyph: int,
     available: bool,
+    fraction: float,
+    trend: string,
+}
+
+export struct OverviewItem {
+    page: int,
+    title: string,
+    value: string,
+}
+
+component OverviewLink inherits Rectangle {
+    in property <OverviewItem> item;
+    in property <int> glyph;
+    in property <color> ink;
+    in property <color> muted;
+    in property <color> accent;
+    in property <color> hover;
+    in property <color> line;
+    in property <bool> motion;
+    in property <bool> dense;
+    callback activated();
+
+    min-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 5px;
+    border-width: keyboard.has-focus ? 1px : 0px;
+    border-color: root.accent;
+    background: touch.has-hover || keyboard.has-focus ? root.hover : transparent;
+    animate background { duration: root.motion ? 120ms : 0ms; }
+    accessible-role: button;
+    accessible-label: root.item.title + " · " + root.item.value;
+    accessible-action-default => { root.activated(); }
+    forward-focus: keyboard;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            width: 20px;
+            alignment: center;
+            Glyph { symbol: root.glyph; ink: root.accent; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: root.item.title;
+                color: root.muted;
+                font-size: 12px;
+                accessible-role: none;
+            }
+            Text {
+                text: root.item.value;
+                color: root.ink;
+                font-size: root.dense ? 12px : 14px;
+                font-weight: 650;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            width: 12px;
+            alignment: center;
+            Image {
+                source: @image-url("icons/next.svg");
+                width: 12px;
+                height: 12px;
+                colorize: root.muted;
+                accessible-role: none;
+            }
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: root.line; }
+    keyboard := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.activated();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { keyboard.focus(); root.activated(); }
+    }
+    Tooltip { text: @markdown("\{root.item.value}"); }
 }
 
 component MetricTile inherits Rectangle {
@@ -32,15 +123,20 @@ component MetricTile inherits Rectangle {
     in property <color> ink;
     in property <color> muted;
     in property <color> hover;
+    in property <color> track;
+    in property <bool> motion;
     in property <bool> show-detail: true;
     in property <bool> compact;
     callback activated();
     min-width: 0px;
     preferred-width: 120px;
     horizontal-stretch: 1;
-    height: root.show-detail ? 80px : 64px;
+    height: root.show-detail ? 92px : root.compact ? 64px : 74px;
     border-radius: 5px;
+    border-width: keyboard.has-focus ? 1px : 0px;
+    border-color: root.accent;
     background: touch.has-hover || keyboard.has-focus ? root.hover : transparent;
+    animate background { duration: root.motion ? 120ms : 0ms; }
     accessible-role: button;
     accessible-enabled: root.metric.key != "";
     accessible-label: root.metric.title + " · " + root.metric.value + (root.metric.detail == "" ? "" : " · " + root.metric.detail);
@@ -65,12 +161,30 @@ component MetricTile inherits Rectangle {
             color: root.metric.available ? root.accent : root.muted;
             font-size: root.metric.available ? (root.compact ? 18px : 22px) : 15px;
             font-weight: 700;
-            height: 28px;
+            height: root.compact && !root.show-detail ? 24px : 28px;
             vertical-alignment: center;
             overflow: elide;
             accessible-role: none;
         }
         if root.show-detail : Text { text: root.metric.detail; height: 14px; color: root.muted; font-size: 11px; overflow: elide; accessible-role: none; }
+        if root.metric.fraction >= 0 : UsageTrack {
+            fraction: root.metric.fraction;
+            ink: root.accent;
+            track: root.track;
+            motion: root.motion;
+        }
+        if root.metric.trend != "" : Path {
+            commands: root.metric.trend;
+            height: root.compact ? 9px : 12px;
+            stroke: root.accent;
+            stroke-width: 1.2px;
+            stroke-line-cap: round;
+            fill: transparent;
+            fit: fill;
+            viewbox-width: 1000;
+            viewbox-height: 100;
+            accessible-role: none;
+        }
     }
     keyboard := FocusScope {
         enabled: root.metric.key != "";
@@ -162,13 +276,30 @@ export component MainWindow inherits Window {
     in property <bool> ready;
     in property <bool> refreshing;
     in property <bool> paused;
+    in property <bool> can-reset-statistics;
+    in property <bool> reduce-motion;
+    in property <RecordingStatus> recording-status;
+    out property <bool> recording-in-progress: root.recording-status == RecordingStatus.choosing
+        || root.recording-status == RecordingStatus.active || root.recording-status == RecordingStatus.stopping;
+    in property <string> recording-path;
     in property <string> capture-time;
     in property <[Row]> rows;
+    in property <bool> show-overview;
+    in property <[OverviewItem]> overview-items;
+    in-out property <string> inventory-search-text;
     in property <[string]> metric-options;
     in property <int> metric-index: -1;
+    in property <int> comparison-index;
+    in property <[string]> comparison-options;
+    in property <string> comparison-value;
+    in property <string> comparison-graph;
+    private property <color> comparison-ink: root.dark ? #ff9da9 : #a42646;
     in property <string> current-value: "—";
+    in property <float> current-fraction: -1;
     in property <[LiveMetric]> live-metrics;
     in property <string> live-device;
+    in property <[string]> gpu-options;
+    in property <int> gpu-index;
     in property <int> sensor-group;
     in property <int> metric-tone;
     in-out property <string> metric-search-text;
@@ -215,9 +346,12 @@ export component MainWindow inherits Window {
     ];
     private property <[int]> tab-icons: [0, 1, 2, 3, 4, 5, 6, 7, 8, 13];
     private property <[string]> times: [@tr("Last minute"), @tr("Last 5 minutes"), @tr("Last 15 minutes")];
-    private property <[string]> sensor-groups: [@tr("All sensors"), "CPU", @tr("Memory"), @tr("Graphics"), @tr("Temperature"), @tr("Network"), @tr("Frequencies")];
+    private property <[string]> sensor-groups: [@tr("All sensors"), "CPU", @tr("Memory"), @tr("Graphics"),
+        @tr("Temperature"), @tr("Network"), @tr("Frequencies"), @tr("Utilization"),
+        @tr("Fans"), @tr("Power"), @tr("Voltages")];
     private property <[string]> export-scopes: [@tr("Full inventory"), @tr("One category"), @tr("Current sensor readings"), @tr("Sensor history · 5 minutes"), @tr("Sensor history · 15 minutes")];
     in property <bool> narrow;
+    private property <bool> short-window: root.height < 560px;
     out property <bool> dark-mode: Palette.color-scheme == ColorScheme.dark;
     private property <bool> dark: root.dark-mode;
     public function apply-theme(choice: int) {
@@ -240,11 +374,16 @@ export component MainWindow inherits Window {
     callback refresh();
     callback search(string);
     callback storage-selected(int);
+    callback gpu-selected(int);
     callback copy(string) -> bool;
     callback pause();
+    callback reset-statistics();
+    callback motion-selected(bool);
+    callback toggle-recording();
     callback metric(int);
     callback range-changed(int);
     callback metric-filter(string);
+    callback comparison-changed(int);
     callback sensor-group-changed(int);
     callback open-sensor(string);
     callback prepare-export(int, int, bool, int);
@@ -378,8 +517,8 @@ export component MainWindow inherits Window {
 
                 VerticalLayout {
                     horizontal-stretch: 1;
-                    padding: 20px;
-                    spacing: 12px;
+                    padding: root.short-window ? 16px : 20px;
+                    spacing: root.short-window ? 8px : 12px;
                     HorizontalLayout {
                         spacing: 10px;
                         min-height: 40px;
@@ -399,9 +538,27 @@ export component MainWindow inherits Window {
                             clicked => { root.refresh(); }
                         }
                         if root.page == 7 : ActionButton {
+                            icon: @image-url("icons/save.svg");
+                            text: root.recording-status == RecordingStatus.active
+                                ? @tr("Stop recording") : @tr("Record CSV…");
+                            enabled: root.recording-status == RecordingStatus.active
+                                || (!root.paused && !root.export-busy
+                                    && root.recording-status != RecordingStatus.choosing
+                                    && root.recording-status != RecordingStatus.stopping);
+                            clicked => { root.toggle-recording(); }
+                        }
+                        if root.page == 7 : ActionButton {
                             icon: root.paused ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");
                             text: root.paused ? @tr("Resume") : @tr("Pause");
                             clicked => { root.pause(); }
+                        }
+                        if root.page == 7 : ActionButton {
+                            icon: @image-url("icons/refresh.svg");
+                            text: root.width < 960px ? "" : @tr("Reset statistics");
+                            accessible-label: @tr("Reset statistics");
+                            enabled: root.can-reset-statistics;
+                            clicked => { root.reset-statistics(); }
+                            Tooltip { text: @markdown("\{ @tr("Reset statistics") }"); }
                         }
                         if root.inline-chart-available : ActionButton {
                             icon: @image-url("icons/chart.svg");
@@ -413,6 +570,25 @@ export component MainWindow inherits Window {
                             text: @tr("Export");
                             clicked => { root.navigate(8); }
                         }
+                    }
+
+                    if root.recording-status != RecordingStatus.idle
+                        && (root.page == 7 || root.recording-status == RecordingStatus.active
+                            || root.recording-status == RecordingStatus.failed
+                            || root.recording-status == RecordingStatus.slow) : Text {
+                        horizontal-stretch: 1;
+                        color: root.ink;
+                        overflow: elide;
+                        text: root.recording-status == RecordingStatus.choosing ? @tr("Choose where to save the sensor recording.")
+                            : root.recording-status == RecordingStatus.active
+                                ? (root.paused ? @tr("CSV recording paused · {}", root.recording-path)
+                                    : @tr("Recording sensors · {}", root.recording-path))
+                            : root.recording-status == RecordingStatus.stopping ? @tr("Finishing sensor recording…")
+                            : root.recording-status == RecordingStatus.saved ? @tr("Sensor recording saved · {}", root.recording-path)
+                            : root.recording-status == RecordingStatus.slow ? @tr("Recording stopped because the destination could not keep up · {}", root.recording-path)
+                            : root.recording-status == RecordingStatus.exists ? @tr("That file already exists. Choose another name.")
+                            : root.recording-path == "" ? @tr("Could not start the sensor recording.")
+                            : @tr("Could not finish the sensor recording · {}", root.recording-path);
                     }
 
                     if root.page != 9 && (root.notice != 0 || root.save-failed) : HorizontalLayout {
@@ -443,7 +619,24 @@ export component MainWindow inherits Window {
                         visible: root.page < 7;
                         height: root.page < 7 ? self.preferred-height : 0px;
                         spacing: 10px;
-                        if (root.page == 0 || root.page == 1 || root.page == 2 || root.page == 4 || root.page == 6) && root.live-metrics.length > 0
+                        if root.page == 4 && root.gpu-options.length > 1 : HorizontalLayout {
+                            spacing: 10px;
+                            Text {
+                                text: @tr("Live graphics adapter");
+                                color: root.ink;
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                model: root.gpu-options;
+                                current-index: root.gpu-index;
+                                accessible-label: @tr("Live graphics adapter");
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                selected(_) => { root.gpu-selected(self.current-index); }
+                            }
+                        }
+                        if root.live-metrics.length > 0
+                           && (root.page == 0 || root.page == 1 || root.page == 2 || root.page == 4 || root.page == 5 || root.page == 6)
                            && (!root.inline-chart-open || root.height >= 680px) : VerticalLayout {
                             spacing: 4px;
                             HorizontalLayout {
@@ -460,7 +653,7 @@ export component MainWindow inherits Window {
                                     text: @tr("Sensors");
                                     clicked => { root.navigate(7); }
                                 }
-                                if root.page == 4 : Text {
+                                if root.page == 4 && root.gpu-options.length < 2 : Text {
                                     text: root.live-device;
                                     color: root.muted;
                                     font-size: 12px;
@@ -484,8 +677,10 @@ export component MainWindow inherits Window {
                                     ink: root.ink;
                                     muted: root.muted;
                                     hover: root.raised;
-                                    show-detail: root.page != 4 && root.page != 6;
-                                    compact: root.narrow && root.page == 4;
+                                    track: root.line;
+                                    motion: !root.reduce-motion && !root.paused;
+                                    show-detail: root.page != 4 && root.page != 6 && !root.short-window;
+                                    compact: root.short-window || (root.narrow && root.page == 4);
                                     activated => { root.open-sensor(metric.key); }
                                 }
                             }
@@ -537,9 +732,19 @@ export component MainWindow inherits Window {
                                 selected(_) => { root.storage-selected(self.current-index); }
                             }
                             field-search := LineEdit {
-                                placeholder-text: @tr("Search inventory");
-                                accessible-label: @tr("Search inventory");
+                                placeholder-text: root.page == 0 ? @tr("Search all hardware") : @tr("Search inventory");
+                                accessible-label: self.placeholder-text;
+                                text <=> root.inventory-search-text;
                                 edited(value) => { root.search(value); }
+                            }
+                            if root.inventory-search-text != "" : ActionButton {
+                                text: "×";
+                                accessible-label: @tr("Clear search");
+                                clicked => {
+                                    root.inventory-search-text = "";
+                                    root.search("");
+                                    field-search.focus();
+                                }
                             }
                             Text {
                                 text: root.capture-time;
@@ -556,7 +761,42 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    if root.page < 7 : VerticalLayout {
+                    if root.page == 0 && root.show-overview : ScrollView {
+                        vertical-stretch: 1;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, root.short-window ? 163px : 237px);
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 5px;
+                            padding-right: 8px;
+                            Text {
+                                text: @tr("Hardware summary");
+                                color: root.ink;
+                                font-weight: 650;
+                            }
+                            for row in 3 : Rectangle {
+                                private property <length> gap: root.narrow ? 10px : 18px;
+                                height: root.short-window ? 44px : 65px;
+                                for column in 2 : OverviewLink {
+                                    item: root.overview-items[row * 2 + column];
+                                    glyph: root.tab-icons[self.item.page];
+                                    width: (parent.width - parent.gap) / 2;
+                                    height: parent.height;
+                                    x: column * (self.width + parent.gap);
+                                    ink: root.ink;
+                                    muted: root.muted;
+                                    accent: root.accent;
+                                    line: root.line;
+                                    hover: root.raised;
+                                    motion: !root.reduce-motion;
+                                    dense: root.short-window;
+                                    activated => { root.navigate(self.item.page); }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.page < 7 && !root.show-overview : VerticalLayout {
                         vertical-stretch: 1;
                         spacing: 6px;
                         if root.rows.length == 0 : Text {
@@ -569,7 +809,7 @@ export component MainWindow inherits Window {
                             for item[index] in root.rows : entry := Rectangle {
                                 private property <length> header-height: (item.group-start ? 35px : 0px) + (item.subgroup-start ? 29px : 0px);
                                 private property <bool> note-open: root.expanded-note == index && item.note != "";
-                                height: header-height + 58px + (note-open ? 60px : 0px);
+                                height: header-height + row-body.height + (note-open ? note-body.height + 6px : 0px);
                                 Rectangle { y: parent.height - 1px; height: 1px; background: root.line; }
                                 if item.group-start : HorizontalLayout {
                                     y: 0px;
@@ -610,9 +850,9 @@ export component MainWindow inherits Window {
                                         vertical-alignment: center;
                                     }
                                 }
-                                HorizontalLayout {
+                                row-body := HorizontalLayout {
                                     y: entry.header-height;
-                                    height: 58px;
+                                    height: max(58px, self.preferred-height + 8px);
                                     spacing: 12px;
                                     padding-left: item.subgroup == "" ? 8px : 16px;
                                     padding-right: 8px;
@@ -626,11 +866,21 @@ export component MainWindow inherits Window {
                                         horizontal-stretch: 1;
                                         alignment: center;
                                         spacing: 3px;
-                                        Text {
-                                            text: item.value;
-                                            color: item.warning ? root.metric-colors[3] : root.ink;
-                                            font-weight: item.warning ? 650 : 400;
-                                            wrap: word-wrap;
+                                        HorizontalLayout {
+                                            spacing: 7px;
+                                            if item.glyph != 0 : Glyph {
+                                                symbol: item.glyph;
+                                                ink: item.warning || item.glyph == 17 ? root.metric-colors[3] : root.muted;
+                                                width: 14px;
+                                                height: 14px;
+                                            }
+                                            Text {
+                                                text: item.value;
+                                                color: item.warning ? root.metric-colors[3] : root.ink;
+                                                font-weight: item.warning ? 650 : 400;
+                                                wrap: word-wrap;
+                                                horizontal-stretch: 1;
+                                            }
                                         }
                                         Text { text: item.detail; color: root.muted; font-size: 11px; overflow: elide; }
                                     }
@@ -658,12 +908,13 @@ export component MainWindow inherits Window {
                                         }
                                     }
                                 }
-                                if entry.note-open : Rectangle {
-                                    y: entry.header-height + 58px;
-                                    height: 54px;
+                                note-body := Rectangle {
+                                    visible: entry.note-open;
+                                    y: entry.header-height + row-body.height;
+                                    height: entry.note-open ? note-text.preferred-height + 20px : 0px;
                                     background: root.raised;
                                     border-radius: 5px;
-                                    Text {
+                                    note-text := Text {
                                         x: 12px;
                                         width: parent.width - 24px;
                                         height: parent.height;
@@ -691,7 +942,7 @@ export component MainWindow inherits Window {
                                 edited(value) => { root.metric-filter(value); }
                             }
                             ComboBox {
-                                width: 144px;
+                                width: 164px;
                                 accessible-label: @tr("Sensor group");
                                 model: root.sensor-groups;
                                 current-index: root.sensor-group;
@@ -705,35 +956,65 @@ export component MainWindow inherits Window {
                                 selected(_) => { root.range-changed(self.current-index); }
                             }
                         }
-                        ComboBox {
-                            accessible-label: @tr("Sensor");
-                            model: root.metric-options;
-                            current-index: root.metric-index;
-                            enabled: root.metric-options.length > 0;
-                            selected(_) => { root.metric(self.current-index); }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                width: 8px;
+                                alignment: center;
+                                Rectangle {
+                                    height: 3px;
+                                    background: root.metric-colors[root.metric-tone];
+                                }
+                            }
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                accessible-label: @tr("Sensor");
+                                model: root.metric-options;
+                                current-index: root.metric-index;
+                                enabled: root.metric-options.length > 0;
+                                selected(_) => { root.metric(self.current-index); }
+                            }
+                            if root.comparison-options.length > 1 : VerticalLayout {
+                                width: 12px;
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: 2px;
+                                    for mark in 3 : Rectangle {
+                                        height: 3px;
+                                        background: root.comparison-ink;
+                                    }
+                                }
+                            }
+                            if root.comparison-options.length > 1 : ComboBox {
+                                horizontal-stretch: 1;
+                                accessible-label: @tr("Compare with another sensor");
+                                model: root.comparison-options;
+                                current-index: root.comparison-index;
+                                selected(_) => { root.comparison-changed(self.current-index); }
+                            }
                         }
                     }
 
                     if root.page == 7 : ScrollView {
                         vertical-stretch: 1;
                         content-width: self.visible-width;
-                        content-height: max(self.visible-height, 315px);
+                        content-height: max(self.visible-height, root.height < 520px ? 222px : root.height < 580px ? 248px : 315px);
                         VerticalLayout {
                             alignment: start;
                             padding-right: 8px;
-                            spacing: 10px;
+                            spacing: root.height < 560px ? 7px : 10px;
                             HorizontalLayout {
                                 spacing: 8px;
                                 for stat[index] in [@tr("Current"), @tr("Session minimum"), @tr("Session maximum"), @tr("Session average")] : Rectangle {
                                     horizontal-stretch: 1;
                                     min-width: 0px;
                                     preferred-width: 120px;
-                                    height: 68px;
+                                    height: root.height < 560px ? 56px : 74px;
                                     border-radius: 6px;
                                     background: root.raised;
                                     VerticalLayout {
-                                        padding: 10px;
-                                        spacing: 3px;
+                                        padding: root.height < 560px ? 6px : 10px;
+                                        spacing: root.height < 560px ? 2px : 3px;
                                         alignment: center;
                                         Text { text: stat; color: root.muted; font-size: 12px; overflow: elide; }
                                         Text {
@@ -743,18 +1024,32 @@ export component MainWindow inherits Window {
                                             overflow: elide;
                                             text: index == 0 ? root.current-value : index == 1 ? root.low-value : index == 2 ? root.high-value : root.average-value;
                                         }
+                                        if index == 0 && root.current-fraction >= 0 : UsageTrack {
+                                            fraction: root.current-fraction;
+                                            ink: root.metric-colors[root.metric-tone];
+                                            track: root.line;
+                                            motion: !root.reduce-motion && !root.paused;
+                                        }
                                     }
                                 }
                             }
                             HorizontalLayout {
                                 spacing: 7px;
                                 Glyph { symbol: root.metric-icon; ink: root.metric-colors[root.metric-tone]; width: 14px; height: 14px; }
-                                Text { text: root.metric-detail; color: root.muted; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
+                                Text { text: root.metric-detail; color: root.muted; font-size: 12px; overflow: elide; horizontal-stretch: 1; }
+                                if root.comparison-value != "" : Text {
+                                    text: @tr("Comparison · {}", root.comparison-value);
+                                    color: root.comparison-ink;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
                             }
                             ChartPlot {
-                                height: 167px;
+                                height: root.height < 520px ? 104px : root.height < 580px ? 125px : 167px;
                                 curve: root.graph;
-                                area: root.graph-area;
+                                area: root.comparison-graph == "" ? root.graph-area : "";
+                                comparison-curve: root.comparison-graph;
+                                comparison-color: root.comparison-ink;
                                 upper: root.axis-high;
                                 lower: root.axis-low;
                                 accent: root.metric-colors[root.metric-tone];
@@ -774,7 +1069,7 @@ export component MainWindow inherits Window {
                     if root.page == 9 : ScrollView {
                         vertical-stretch: 1;
                         content-width: self.visible-width;
-                        content-height: max(self.visible-height, 436px);
+                            content-height: max(self.visible-height, 478px);
                         VerticalLayout {
                             alignment: start;
                             padding-right: 8px;
@@ -800,6 +1095,11 @@ export component MainWindow inherits Window {
                                 color: root.muted;
                                 wrap: word-wrap;
                             }
+                            CheckBox {
+                                text: @tr("Reduce motion");
+                                checked: root.reduce-motion;
+                                toggled => { root.motion-selected(self.checked); }
+                            }
                             HorizontalLayout {
                                 spacing: 8px;
                                 ActionButton {
@@ -812,6 +1112,11 @@ export component MainWindow inherits Window {
                                     icon: @image-url("icons/external.svg");
                                     text: @tr("View release on GitHub");
                                     clicked => { root.about-link(4); }
+                                }
+                                if root.update-state == 4 : ActionButton {
+                                    icon: @image-url("icons/external.svg");
+                                    text: @tr("View releases on GitHub");
+                                    clicked => { root.about-link(5); }
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                             }
@@ -833,7 +1138,7 @@ export component MainWindow inherits Window {
                                     if root.update-download-state == 2 : ActionButton {
                                         icon: @image-url("icons/refresh.svg");
                                         text: @tr("Install update and close Nucelvo");
-                                        enabled: !root.export-busy;
+                                        enabled: !root.export-busy && !root.recording-in-progress;
                                         clicked => { root.install-update(); }
                                     }
                                     Rectangle { horizontal-stretch: 1; }
@@ -842,7 +1147,9 @@ export component MainWindow inherits Window {
                                     color: root.update-download-state == 4 ? root.metric-colors[3] : root.muted;
                                     wrap: word-wrap;
                                     text: root.update-download-state == 1 ? @tr("Downloading and verifying the installer…") :
-                                        root.update-download-state == 2 ? @tr("The installer matches the SHA-256 published by GitHub.") :
+                                        root.update-download-state == 2 ? (root.recording-in-progress
+                                            ? @tr("Finish the sensor recording before installing the update.")
+                                            : @tr("The installer matches the SHA-256 published by GitHub.")) :
                                         root.update-download-state == 3 ? @tr("Waiting for Windows to open the installer…") :
                                         @tr("The update could not be downloaded, verified, or opened. You can retry or visit GitHub.");
                                 }
@@ -955,7 +1262,8 @@ export component MainWindow inherits Window {
                                 icon: @image-url("icons/save.svg");
                                 text: root.export-busy ? @tr("Saving…") : @tr("Save report…");
                                 primary: true;
-                                enabled: root.export-prepared && !root.export-busy;
+                                enabled: root.export-prepared && !root.export-busy
+                                    && root.recording-status != RecordingStatus.choosing;
                                 clicked => { root.save-export(); }
                             }
                             Rectangle { horizontal-stretch: 1; }
@@ -970,12 +1278,12 @@ export component MainWindow inherits Window {
                             vertical-stretch: 1;
                             content-width: self.visible-width;
                             for entry in root.preview : Rectangle {
-                                height: 42px;
+                                height: max(42px, preview-body.preferred-height + 10px);
                                 Rectangle { y: parent.height - 1px; height: 1px; background: root.line; }
-                                HorizontalLayout {
+                                preview-body := HorizontalLayout {
                                     spacing: 12px;
-                                    Text { text: entry.label; vertical-alignment: center; color: root.muted; width: 45%; overflow: elide; }
-                                    Text { text: entry.value; vertical-alignment: center; color: root.ink; wrap: word-wrap; }
+                                    Text { text: entry.label; vertical-alignment: center; color: root.muted; width: 45%; wrap: word-wrap; }
+                                    Text { text: entry.value; vertical-alignment: center; color: root.ink; wrap: word-wrap; horizontal-stretch: 1; }
                                 }
                             }
                         }

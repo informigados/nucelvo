@@ -47,14 +47,20 @@ fn newer_release(releases: &[Release], current: &Version) -> (bool, Option<Versi
 }
 
 fn check() -> Result<Option<Offer>, ()> {
-    let response = reqwest::blocking::Client::builder()
+    let client = reqwest::blocking::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(10))
         .user_agent(concat!("Nucelvo/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|_| ())?
+        .map_err(|_| ())?;
+    let current = Version::parse(CURRENT).map_err(|_| ())?;
+    check_api(&client, &current).or_else(|_| check_latest_release_page(&client, &current))
+}
+
+fn check_api(client: &reqwest::blocking::Client, current: &Version) -> Result<Option<Offer>, ()> {
+    let response = client
         .get(RELEASES_API)
         .header("Accept", "application/vnd.github+json")
         .send()
@@ -71,8 +77,11 @@ fn check() -> Result<Option<Offer>, ()> {
         return Err(());
     }
     let releases: Vec<Release> = serde_json::from_slice(&data).map_err(|_| ())?;
-    let current = Version::parse(CURRENT).map_err(|_| ())?;
-    let (found, newer) = newer_release(&releases, &current);
+    offer_from_releases(&releases, current)
+}
+
+fn offer_from_releases(releases: &[Release], current: &Version) -> Result<Option<Offer>, ()> {
+    let (found, newer) = newer_release(releases, current);
     found
         .then(|| {
             newer.map(|version| {
@@ -91,6 +100,47 @@ fn check() -> Result<Option<Offer>, ()> {
             })
         })
         .ok_or(())
+}
+
+fn check_latest_release_page(
+    client: &reqwest::blocking::Client,
+    current: &Version,
+) -> Result<Option<Offer>, ()> {
+    let endpoint = format!("{REPOSITORY}/releases/latest");
+    let response = client.get(&endpoint).send().map_err(|_| ())?;
+    if !response.status().is_redirection() {
+        return Err(());
+    }
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .ok_or(())?;
+    manual_release_offer(location, current)
+}
+
+fn manual_release_offer(location: &str, current: &Version) -> Result<Option<Offer>, ()> {
+    let repository = reqwest::Url::parse(REPOSITORY).map_err(|_| ())?;
+    let target = repository.join(location).map_err(|_| ())?;
+    if target.origin() != repository.origin()
+        || !target.username().is_empty()
+        || target.password().is_some()
+        || target.query().is_some()
+        || target.fragment().is_some()
+    {
+        return Err(());
+    }
+    let prefix = format!("{}/releases/tag/v", repository.path());
+    let tag = target.path().strip_prefix(&prefix).ok_or(())?;
+    let version = Version::parse(tag).map_err(|_| ())?;
+    if !version.pre.is_empty() || !version.build.is_empty() {
+        return Err(());
+    }
+    Ok(version.cmp_precedence(current).is_gt().then_some(Offer {
+        version,
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        installer: None,
+    }))
 }
 
 pub fn bind(window: &MainWindow) {
@@ -155,6 +205,7 @@ pub fn bind(window: &MainWindow) {
                 Ok(version) => format!("{REPOSITORY}/releases/tag/v{version}"),
                 Err(_) => return,
             },
+            5 => format!("{REPOSITORY}/releases"),
             _ => return,
         };
         window.set_about_link_failed(false);
@@ -204,5 +255,48 @@ mod tests {
             newer_release(&releases[..1], &version("0.4.0")),
             (false, None)
         );
+    }
+
+    #[test]
+    fn a_stable_release_can_be_offered_to_the_published_preview() {
+        let releases = serde_json::from_value::<Vec<Release>>(serde_json::json!([
+            {"tag_name":"v0.7.2","draft":false,"prerelease":true},
+            {"tag_name":"v1.0.0","draft":false,"prerelease":false,"assets":[{
+                "name":"nucelvo-1.0.0-windows-x64-setup.exe",
+                "state":"uploaded","size":1234,
+                "digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            }]}
+        ]))
+        .unwrap();
+        let offer = offer_from_releases(&releases, &Version::new(0, 7, 2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.version, Version::new(1, 0, 0));
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        assert!(offer.installer.is_some());
+    }
+
+    #[test]
+    fn fallback_only_offers_manual_updates_from_the_official_stable_tag() {
+        let current = Version::new(0, 7, 2);
+        let official = "/informigados/nucelvo/releases/tag/v1.0.0";
+        let offer = manual_release_offer(official, &current).unwrap().unwrap();
+        assert_eq!(offer.version, Version::new(1, 0, 0));
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        assert!(offer.installer.is_none());
+        assert!(
+            manual_release_offer(official, &offer.version)
+                .unwrap()
+                .is_none()
+        );
+        for destination in [
+            "/informigados/nucelvo/releases",
+            "/informigados/nucelvo/releases/tag/v1.0.0-rc.1",
+            "/informigados/nucelvo/releases/tag/v1.0.0?other",
+            "https://github.com/unrelated/nucelvo/releases/tag/v1.0.0",
+            "https://example.com/informigados/nucelvo/releases/tag/v1.0.0",
+        ] {
+            assert!(manual_release_offer(destination, &current).is_err());
+        }
     }
 }

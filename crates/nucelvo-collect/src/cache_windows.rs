@@ -1,15 +1,8 @@
-use std::mem::{offset_of, size_of};
-use std::ptr;
-use std::slice;
-
 use nucelvo_core::{Category, Field};
-use windows_sys::Win32::{
-    Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError},
-    System::SystemInformation::{
-        CACHE_RELATIONSHIP, CacheData as CACHE_DATA, CacheInstruction as CACHE_INSTRUCTION,
-        CacheUnified as CACHE_UNIFIED, GetLogicalProcessorInformationEx, RelationCache,
-        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
-    },
+use std::mem::{offset_of, size_of};
+use windows_sys::Win32::System::SystemInformation::{
+    CACHE_RELATIONSHIP, CacheData as CACHE_DATA, CacheInstruction as CACHE_INSTRUCTION,
+    CacheUnified as CACHE_UNIFIED, RelationCache, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
 };
 
 const SOURCE: &str = "Win32 · processor cache topology";
@@ -20,37 +13,7 @@ const KIND: usize = CACHE_OFFSET + offset_of!(CACHE_RELATIONSHIP, Type);
 const PREFIX_BYTES: usize = KIND + size_of::<i32>();
 
 pub(super) fn fields() -> Vec<Field> {
-    let mut length = 0;
-    // SAFETY: With a null result buffer, Windows writes the required byte length.
-    if unsafe { GetLogicalProcessorInformationEx(RelationCache, ptr::null_mut(), &mut length) } != 0
-        || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER
-    {
-        return Vec::new();
-    }
-    // Retry if the topology changes between the size query and collection.
-    for _ in 0..2 {
-        if !(PREFIX_BYTES as u32..=1_048_576).contains(&length) {
-            break;
-        }
-        // u64 storage provides alignment for the Windows x64 structures.
-        let mut buffer = vec![0_u64; (length as usize).div_ceil(size_of::<u64>())];
-        // SAFETY: The aligned writable allocation holds at least length bytes.
-        if unsafe {
-            GetLogicalProcessorInformationEx(RelationCache, buffer.as_mut_ptr().cast(), &mut length)
-        } != 0
-        {
-            if length as usize > buffer.len() * size_of::<u64>() {
-                break;
-            }
-            // SAFETY: The successful call filled length bytes within initialized storage.
-            let bytes = unsafe { slice::from_raw_parts(buffer.as_ptr().cast(), length as usize) };
-            return cache_fields(bytes).unwrap_or_default();
-        }
-        if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
-            break;
-        }
-    }
-    Vec::new()
+    super::topology::read(RelationCache, cache_fields).unwrap_or_default()
 }
 
 fn cache_fields(mut bytes: &[u8]) -> Option<Vec<Field>> {

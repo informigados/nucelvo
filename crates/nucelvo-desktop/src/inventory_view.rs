@@ -1,11 +1,210 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nucelvo_core::{Category, Field, State, Value};
 use nucelvo_report::{field_display, source_label};
 
-use crate::Row;
+use crate::{OverviewItem, Row, live};
 
 const FIRST_VOLUME: usize = 10_000;
+
+pub fn overview(fields: &[Field], pt: bool, loading: bool) -> Vec<OverviewItem> {
+    let read = |category, key| {
+        fields
+            .iter()
+            .find(|field| field.category == category && field.key == key)
+    };
+    let device_value = |category, keys: &[&str]| {
+        let devices = fields
+            .iter()
+            .filter(|field| {
+                field.category == category
+                    && (category != Category::Storage || field.device < FIRST_VOLUME)
+                    && keys.contains(&field.key)
+                    && field.state == State::Ok
+                    && (field.unit != "bytes" || matches!(field.value, Some(Value::Number(1..))))
+            })
+            .map(|field| field.device)
+            .collect::<BTreeSet<_>>();
+        if devices.len() > 1 {
+            let label = match (category, pt) {
+                (Category::Graphics, true) => "adaptadores detectados",
+                (Category::Graphics, false) => "detected adapters",
+                (_, true) => "unidades detectadas",
+                (_, false) => "detected drives",
+            };
+            return Some(format!("{} {label}", devices.len()));
+        }
+        keys.iter().find_map(|key| {
+            fields
+                .iter()
+                .find(|field| {
+                    field.category == category
+                        && field.key == *key
+                        && devices.contains(&field.device)
+                        && field.state == State::Ok
+                        && (field.unit != "bytes"
+                            || matches!(field.value, Some(Value::Number(1..))))
+                })
+                .map(|field| field_display(field, pt))
+        })
+    };
+    let shown = |category, key| read(category, key).map(|field| field_display(field, pt));
+    let not_ready = if loading {
+        State::TemporarilyUnavailable
+    } else {
+        State::Unsupported
+    };
+    let item = |category: Category, page, value: Option<String>| OverviewItem {
+        page,
+        title: category.label(pt).into(),
+        value: value.unwrap_or_else(|| not_ready.label(pt).into()).into(),
+    };
+    vec![
+        item(Category::Cpu, 1, shown(Category::Cpu, "model")),
+        item(
+            Category::Memory,
+            2,
+            shown(Category::Memory, "physical_memory"),
+        ),
+        item(
+            Category::Graphics,
+            4,
+            device_value(Category::Graphics, &["model", "pci_id"]),
+        ),
+        item(
+            Category::Storage,
+            5,
+            device_value(Category::Storage, &["model", "capacity"]),
+        ),
+        item(
+            Category::Board,
+            3,
+            shown(Category::Board, "model").or_else(|| shown(Category::Board, "board_model")),
+        ),
+        item(Category::System, 6, shown(Category::System, "os")),
+    ]
+}
+
+pub fn search_key(value: &str) -> String {
+    value
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter_map(|character| {
+            Some(match character {
+                'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
+                'é' | 'è' | 'ê' | 'ë' => 'e',
+                'í' | 'ì' | 'î' | 'ï' => 'i',
+                'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+                'ú' | 'ù' | 'û' | 'ü' => 'u',
+                'ç' => 'c',
+                '\u{0300}'..='\u{036f}' => return None,
+                _ => character,
+            })
+        })
+        .collect()
+}
+
+pub fn matches(row: &Row, query: &str) -> bool {
+    let fields = [
+        row.label.as_str(),
+        row.value.as_str(),
+        row.detail.as_str(),
+        row.group.as_str(),
+        row.subgroup.as_str(),
+        row.note.as_str(),
+    ];
+    matches_texts(query, &fields)
+}
+
+pub fn matches_texts(query: &str, fields: &[&str]) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let fields = fields
+        .iter()
+        .map(|field| search_key(field))
+        .collect::<Vec<_>>();
+    query
+        .split_whitespace()
+        .all(|term| fields.iter().any(|field| field.contains(term)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_counts_devices_once_and_excludes_storage_volumes() {
+        let field = |category, device, key, value: &str| {
+            Field::text(category, device, key, ("", ""), Some(value.into()), "Test")
+        };
+        let fields = [
+            field(Category::Graphics, 0, "model", "Graphics A"),
+            field(Category::Graphics, 0, "pci_id", "ab12"),
+            field(Category::Graphics, 1, "pci_id", "ab34"),
+            field(Category::Storage, 0, "model", "Drive A"),
+            field(Category::Storage, FIRST_VOLUME, "model", "Volume label"),
+            field(Category::Cpu, 0, "model", "CPU model"),
+        ];
+        let summary = overview(&fields, true, false);
+        assert_eq!(summary[0].value, "CPU model");
+        assert_eq!(summary[2].value, "2 adaptadores detectados");
+        assert_eq!(summary[3].value, "Drive A");
+        assert_eq!(summary[4].value, State::Unsupported.label(true));
+        assert_eq!(
+            overview(&[], false, true)[4].value,
+            State::TemporarilyUnavailable.label(false)
+        );
+    }
+
+    #[test]
+    fn search_accepts_unaccented_words_across_labels_and_values() {
+        let row = Row {
+            label: "Núcleos físicos".into(),
+            value: "6".into(),
+            subgroup: "Núcleos e frequências".into(),
+            ..Row::default()
+        };
+        assert!(matches(&row, &search_key("Nucleos 6")));
+        assert!(matches(&row, &search_key("frequências")));
+        assert!(!matches(&row, &search_key("nucleos 8")));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CpuSection {
+    Identification,
+    Topology,
+    Cache,
+    EfficiencyClass,
+}
+
+impl CpuSection {
+    pub fn for_field(field: &Field) -> Self {
+        match field.key {
+            "physical_cores" | "logical_processors" | "nominal_clock" | "base_clock"
+            | "smt_cores" => Self::Topology,
+            "cache"
+            | "l1_data_cache"
+            | "l1_instruction_cache"
+            | "l1_unified_cache"
+            | "l2_cache"
+            | "l3_cache" => Self::Cache,
+            key if key.starts_with("core_efficiency_") => Self::EfficiencyClass,
+            _ => Self::Identification,
+        }
+    }
+
+    pub fn label(self, pt: bool) -> &'static str {
+        let (en, br) = match self {
+            Self::Identification => ("Identification", "Identificação"),
+            Self::Topology => ("Cores and clocks", "Núcleos e frequências"),
+            Self::Cache => ("Cache", "Cache"),
+            Self::EfficiencyClass => ("", ""),
+        };
+        if pt { br } else { en }
+    }
+}
 
 pub fn drive(field: &Field) -> usize {
     if field.device < FIRST_VOLUME {
@@ -48,6 +247,16 @@ pub fn drives(fields: &[Field], pt: bool) -> BTreeMap<usize, String> {
 }
 
 pub fn row(field: &Field, pt: bool) -> Row {
+    let warning = field.key == "drive_health"
+        && matches!(field.value.as_ref(), Some(Value::Text(value)) if value == "alert")
+        || field.key == "ssd_endurance_used"
+            && matches!(field.value.as_ref(), Some(Value::Number(value)) if *value >= 100)
+        || field.key == "memory_diagnostic_status"
+            && matches!(field.value.as_ref(), Some(Value::Text(value)) if value == "errors_reported")
+        || matches!(
+            field.key,
+            "memory_diagnostic_corrected" | "memory_diagnostic_uncorrected"
+        ) && matches!(field.value.as_ref(), Some(Value::Number(value)) if *value > 0);
     Row {
         label: field.label(pt).into(),
         value: field_display(field, pt).into(),
@@ -55,16 +264,18 @@ pub fn row(field: &Field, pt: bool) -> Row {
         group: field.group(pt).into(),
         note: note(field.key, pt).into(),
         copyable: field.state == State::Ok,
-        warning: field.key == "drive_health"
-            && matches!(field.value.as_ref(), Some(Value::Text(value)) if value == "alert")
-            || field.key == "ssd_endurance_used"
-                && matches!(field.value.as_ref(), Some(Value::Number(value)) if *value >= 100)
-            || field.key == "memory_diagnostic_status"
-                && matches!(field.value.as_ref(), Some(Value::Text(value)) if value == "errors_reported")
-            || matches!(
-                field.key,
-                "memory_diagnostic_corrected" | "memory_diagnostic_uncorrected"
-            ) && matches!(field.value.as_ref(), Some(Value::Number(value)) if *value > 0),
+        warning,
+        glyph: if warning {
+            19
+        } else if field.unit == "°C" {
+            live::HEAT_ICON
+        } else if field.key == "battery_charge" {
+            20
+        } else if field.unit == "%" {
+            live::PERCENT_ICON
+        } else {
+            0
+        },
         ..Default::default()
     }
 }
@@ -136,6 +347,14 @@ fn note(key: &str, pt: bool) -> &'static str {
         "physical_cores" => (
             "The number of physical processing cores reported for the CPU.",
             "Quantidade de núcleos físicos de processamento informada para a CPU.",
+        ),
+        "smt_cores" => (
+            "Physical cores that Windows reports with more than one logical processor.",
+            "Núcleos físicos para os quais o Windows informa mais de um processador lógico.",
+        ),
+        "core_efficiency_class" => (
+            "Windows uses higher classes for cores with higher performance and lower energy efficiency.",
+            "No Windows, classes mais altas indicam núcleos com maior desempenho e menor eficiência energética.",
         ),
         "l1_data_cache" | "l1_instruction_cache" | "l1_unified_cache" | "l2_cache" | "l3_cache" => {
             (

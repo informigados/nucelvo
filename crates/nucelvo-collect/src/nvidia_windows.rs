@@ -20,7 +20,7 @@ type Status = i32;
 type Init = unsafe extern "C" fn() -> Status;
 type Count = unsafe extern "C" fn(*mut u32) -> Status;
 type Handle = unsafe extern "C" fn(u32, *mut Device) -> Status;
-type Name = unsafe extern "C" fn(Device, *mut c_char, u32) -> Status;
+type Text = unsafe extern "C" fn(Device, *mut c_char, u32) -> Status;
 type IndexedGauge = unsafe extern "C" fn(Device, u32, *mut u32) -> Status;
 type Utilization = unsafe extern "C" fn(Device, *mut Rates) -> Status;
 type Memory = unsafe extern "C" fn(Device, *mut MemoryInfo) -> Status;
@@ -47,7 +47,8 @@ pub(super) struct Nvml {
     shutdown: Init,
     count: Count,
     handle: Handle,
-    name: Name,
+    name: Text,
+    uuid: Option<Text>,
     temperature: IndexedGauge,
     clock: Option<IndexedGauge>,
     utilization: Utilization,
@@ -97,6 +98,10 @@ impl Nvml {
                 count: *library.get(b"nvmlDeviceGetCount_v2\0").ok()?,
                 handle: *library.get(b"nvmlDeviceGetHandleByIndex_v2\0").ok()?,
                 name: *library.get(b"nvmlDeviceGetName\0").ok()?,
+                uuid: library
+                    .get(b"nvmlDeviceGetUUID\0")
+                    .ok()
+                    .map(|symbol| *symbol),
                 temperature: *library.get(b"nvmlDeviceGetTemperature\0").ok()?,
                 clock: library
                     .get(b"nvmlDeviceGetClockInfo\0")
@@ -140,6 +145,23 @@ impl Nvml {
                 .filter(|value| !value.is_empty())
                 .unwrap_or("NVIDIA");
             let label = format!("{model} #{}", index + 1);
+            // The UUID stays inside sample IDs. Exports use file-local numbers.
+            let mut uuid = [0; 96];
+            let key = self
+                .uuid
+                .and_then(|query| {
+                    (query(device, uuid.as_mut_ptr().cast(), uuid.len() as u32) == 0)
+                        .then(|| CStr::from_bytes_until_nul(&uuid).ok()?.to_str().ok())
+                        .flatten()
+                        .filter(|value| {
+                            value.starts_with("GPU-")
+                                && value
+                                    .bytes()
+                                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                        })
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| index.to_string());
             let mut temp = 0;
             let mut utilization = Rates::default();
             let mut memory = MemoryInfo::default();
@@ -147,7 +169,7 @@ impl Nvml {
             let mut power = 0;
             let mut samples = vec![
                 metric(
-                    index,
+                    &key,
                     &label,
                     "temperature",
                     ("GPU temperature", "Temperatura da GPU"),
@@ -156,7 +178,7 @@ impl Nvml {
                     (temp <= 150).then_some(f64::from(temp)),
                 ),
                 metric(
-                    index,
+                    &key,
                     &label,
                     "load",
                     ("GPU usage", "Uso da GPU"),
@@ -165,7 +187,7 @@ impl Nvml {
                     (utilization.gpu <= 100).then_some(f64::from(utilization.gpu)),
                 ),
                 metric(
-                    index,
+                    &key,
                     &label,
                     "vram",
                     ("VRAM used", "VRAM em uso"),
@@ -175,7 +197,7 @@ impl Nvml {
                         .then_some(memory.used as f64 / 1_048_576.0),
                 ),
                 metric(
-                    index,
+                    &key,
                     &label,
                     "fan",
                     ("GPU fan speed", "Velocidade da ventoinha da GPU"),
@@ -184,7 +206,7 @@ impl Nvml {
                     Some(f64::from(fan)),
                 ),
                 metric(
-                    index,
+                    &key,
                     &label,
                     "power",
                     ("GPU power", "Potência da GPU"),
@@ -209,7 +231,7 @@ impl Nvml {
                     let mut mhz = 0;
                     let status = clock(device, domain, &mut mhz);
                     samples.push(metric(
-                        index,
+                        &key,
                         &label,
                         kind,
                         title,
@@ -234,7 +256,7 @@ impl Drop for Nvml {
 }
 
 fn metric(
-    index: u32,
+    key: &str,
     device: &str,
     kind: &str,
     (en, pt): (&str, &str),
@@ -250,7 +272,7 @@ fn metric(
         _ => State::Error,
     };
     let mut result = super::sample(
-        format!("gpu:nvidia:{index}:{kind}"),
+        format!("gpu:nvidia:{key}:{kind}"),
         format!("{en} · {device}"),
         None,
         unit,

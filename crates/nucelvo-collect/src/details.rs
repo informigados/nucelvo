@@ -7,6 +7,9 @@ use super::platform as native;
 #[cfg(windows)]
 #[path = "cache_windows.rs"]
 mod cache;
+#[cfg(target_arch = "x86_64")]
+#[path = "cpu_identity.rs"]
+mod cpu_identity;
 #[cfg(windows)]
 #[path = "displays_windows.rs"]
 mod displays;
@@ -29,6 +32,9 @@ mod power;
 #[cfg(any(windows, target_os = "linux"))]
 #[path = "storage_health.rs"]
 mod storage_health;
+#[cfg(windows)]
+#[path = "topology_windows.rs"]
+mod topology;
 
 pub fn base_snapshot() -> Snapshot {
     let base = super::inventory();
@@ -91,6 +97,8 @@ pub fn base_snapshot() -> Snapshot {
 
 pub fn hardware_details() -> Vec<Field> {
     let mut fields = native::hardware_details();
+    #[cfg(target_arch = "x86_64")]
+    fields.extend(cpu_identity::fields());
     #[cfg(any(windows, target_os = "linux"))]
     fields.extend(memory_diagnostics::fields());
     fields.extend(power::fields());

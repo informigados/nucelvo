@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.0 · Hardware Inventory and Monitoring
+
+- Keeps official GitHub release links available when the update API is unavailable. The built-in Windows installer download still requires a verified release asset.
+- Lets sensor recordings finish before an in-app update opens Windows setup.
+- Adds native Windows CPU core topology, including cores with multiple threads and counts per efficiency class on heterogeneous processors.
+- Adds a graphics adapter selector for live readings and the chart on the Graphics page when multiple providers expose adapters. Keeps monitored NVIDIA adapters distinct by their internal device identity where available.
+- Resets sensor session statistics while keeping live readings and chart history.
+- Adds a hardware summary on Overview with shortcuts to the component screens.
+- Groups CPU inventory by identification, cores and clocks, and cache. Keeps inventory searches local to each screen and accepts accented or unaccented search terms.
+- Lets inventory details and report previews expand to display long fields.
+- Adds continuous CSV recording in Sensors. The file contains timestamped readings from the start of the recording and is written in the background.
+- Compares two sensors with the same unit in one history chart with a shared scale.
+- Adds thermal and utilization icons, proportional utilization bars, and compact trend lines for available live readings. Includes a Reduce motion preference and visible keyboard focus on live tiles.
+- Adds x86-64 CPU vendor ID, family, model ID, stepping, and available instruction extensions to CPU inventory and reports.
+
 ## 0.7.2 · Clipboard Feedback Preview
 
 - Shows copy confirmation on the selected button for two seconds in English and Brazilian Portuguese, then restores the original label.
