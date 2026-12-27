@@ -466,8 +466,8 @@ msgid "Authors"
 msgstr "Autores"
 
 msgctxt "MainWindow"
-msgid "All rights reserved."
-msgstr "Todos os direitos reservados."
+msgid "MIT License"
+msgstr "Licença MIT"
 
 msgctxt "MainWindow"
 msgid "Designed by INformigados"

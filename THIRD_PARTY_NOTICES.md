@@ -1,6 +1,10 @@
 # Third-party notices
 
-Nucelvo’s source code is covered by [Apache License 2.0](LICENSE). Third-party projects retain their own licenses and notices.
+Nucelvo’s source code is covered by the [MIT License](LICENSE). Third-party projects retain their own licenses and notices.
+
+## Historical Apache license
+
+Releases through 1.0.0 were distributed under the [Apache License 2.0](docs/licenses/Apache-2.0.txt). The original terms and notices also accompany earlier contributions by other authors that are retained in the project documentation and badges.
 
 ## Slint
 

@@ -8,7 +8,7 @@
 **See what's inside your PC and how it's running.** Nucelvo is a free, open-source desktop app for hardware inventory, live sensor monitoring, and diagnostic reports. Core monitoring works offline and requires no account.
 
 [![Rust](docs/assets/rust.svg)](Cargo.toml)
-[![License: Apache 2.0](docs/assets/license.svg)](LICENSE)
+[![License: MIT](docs/assets/license.svg)](LICENSE)
 [![DeepWiki](docs/assets/deepwiki.svg)](https://deepwiki.com/informigados/nucelvo)
 
 [Download for Windows](#-download-for-windows) · [Run from source](#-run-from-source) · [Contribute](#-contribute) · [Ask a question](https://github.com/informigados/nucelvo/discussions)
@@ -100,7 +100,7 @@ If Nucelvo helps you, star the repository so you can find it again.
 <a id="-license-and-credits"></a>
 ## 📄 License
 
-Nucelvo’s source code is licensed under [Apache 2.0](LICENSE). The desktop interface uses Slint under its Royalty-free License 2.0. See the [third-party notices](THIRD_PARTY_NOTICES.md) and [brand assets](assets/brand/README.md).
+Nucelvo’s source code is licensed under the [MIT License](LICENSE). The desktop interface uses Slint under its Royalty-free License 2.0. See the [license and third-party notices](THIRD_PARTY_NOTICES.md) and [brand assets](assets/brand/README.md).
 
 <a href="https://slint.dev/">
   <img src="assets/brand/made-with-slint.png" alt="Made with Slint" width="148">

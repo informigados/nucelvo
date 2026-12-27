@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Adopts the MIT License for the current project source with copyright attributed to INformigados. Historical Apache 2.0 terms are recorded in the license notices.
+
 ## 1.0.0 · Hardware Inventory and Monitoring
 
 - Keeps official GitHub release links available when the update API is unavailable. The built-in Windows installer download still requires a verified release asset.
